@@ -302,9 +302,17 @@ Dashboard modes:
 - Daily: selected-range aggregate KPIs, daily charts, daily data table with month selector and inverter losses.
 - Comparison: compares two readable plants by selected daily or monthly period.
 
+Portal mode remembers the last successfully opened plant in local storage, like the language preference. On the next load it restores that plant only if it still appears in the user's assigned plant list; otherwise it opens the first available plant. A failed plant load does not change the preference. Storage failures do not prevent opening a dashboard. HA token mode is unchanged.
+
 The current month in the Production, Consumption, Import, and Losses charts includes a projected full-month outline. It scales the accumulated value by local calendar time elapsed since the month began: `value / elapsed days × days in month`, using the latest ingestion timestamp. The denominator is floored at one day to dampen the first hours; from day two onward it uses completed days plus the current-day fraction. The projection is informational and does not replace stored values or financial calculations.
 
 On mobile, Solaroid uses a compact icon-only bottom navigation ordered as Refresh, Overview, Comparison, and Settings. Portal mode adds Sign out before Refresh and, when multiple plants are assigned, a plant selector immediately after Sign out. Its surface is white in HA mode, and framed HA dashboards leave safe-area spacing to Home Assistant; standalone and portal views retain their own bottom inset. Overview keeps the Monthly/Daily and range controls at the top of its content. Settings opens a bottom sheet for language and currency. The ROI recovery block exposes compact Forecast and Breakdown actions for its existing detail popups. On desktop, the conditional portal plant selector sits immediately before Sign out. It opens a content-width-constrained searchable dropdown over a dimmed portal backdrop; arrow keys, Home/End, Enter, and Escape are supported. During plant loading the dropdown and backdrop remain visible, controls are disabled, and the selected row shows progress.
+
+### Daily records
+
+`Records` (`Рекорди`) beside the Monthly and Daily tables' Compare action opens ranked daily values for production, consumption, import, export, inverter losses, solar coverage, and ROI. Monthly mode uses the selected months; Daily mode uses the selected day range. The trigger is not shown in plant comparison. Select a metric, Highest/Lowest, and the number of days (10 by default). One compact date/value table keeps the list readable on mobile; each number includes its unit and dates use localized short month names, such as `Aug 21, 2026`. Records are read-only and have no comparison controls. Both triggers remain visible but disabled in their loading skeletons.
+
+Records use the same actual daily rows as the Daily view, including its existing utility-meter redistribution where applicable, not monthly What-if scenarios or projections. Today and the potentially partial launch day are excluded. Missing days are not filled with zero; recorded zero values remain eligible. Missing loss splits and undefined solar coverage (zero consumption) have no record. Equal values list the latest day first. These are extrema among recorded days, not a claim of complete daily snapshot coverage. ROI follows the selected currency using each row's rate; missing USD conversions are not treated as zero. No extra fetch or plant-to-plant record comparison is added.
 
 ### In-product guide
 

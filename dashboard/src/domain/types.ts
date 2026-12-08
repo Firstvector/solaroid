@@ -38,6 +38,36 @@ export interface MonthTariffScenario {
   readonly usdRate: number
 }
 
+export type DailyRecordMetric = 'production' | 'consumption' | 'import' | 'export' | 'losses' | 'solarCoverage' | 'roi'
+
+export interface DailyRecordValue {
+  readonly date: Date
+  readonly value: number
+}
+
+export interface DailyRecord {
+  readonly metric: DailyRecordMetric
+  readonly unit: 'energy' | 'percent' | 'money'
+  readonly lowest?: DailyRecordValue
+  readonly highest?: DailyRecordValue
+  readonly lowestDays: readonly DailyRecordValue[]
+  readonly highestDays: readonly DailyRecordValue[]
+}
+
+export interface DailyRecords {
+  readonly rows: readonly MonthRow[]
+  readonly metrics: readonly DailyRecord[]
+}
+
+export interface DailyRecordsOptions {
+  readonly today: Date
+  readonly launchDate?: Date
+  readonly from?: Date
+  readonly to?: Date
+  readonly currency: 'UAH' | 'USD'
+  readonly limit?: number
+}
+
 export type PlantSpendingType = 'initial' | 'damage_replacement' | 'improvement'
 
 export interface PlantSpending {

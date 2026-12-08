@@ -2648,6 +2648,174 @@ h2 {
   opacity: 0.58;
 }
 
+.records-modal .modal-heading {
+  display: flex;
+  align-items: flex-start;
+}
+
+.records-range,
+.records-count,
+.records-note {
+  margin: 6px 0 0;
+  color: var(--toolbar-control-text);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+.records-modal .records-count {
+  margin: 16px 0 14px;
+}
+
+.records-note {
+  margin-top: 14px;
+}
+
+.records-table th:first-child {
+  width: 44%;
+}
+
+.records-table tbody :is(th, td) {
+  vertical-align: middle;
+}
+
+.records-table time {
+  color: var(--toolbar-control-text);
+}
+
+.records-value,
+.records-table time {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+
+.records-unit {
+  white-space: nowrap;
+}
+
+.records-controls {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.records-controls label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.records-metric-field {
+  flex: 1;
+}
+
+.records-select-wrap {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+
+.records-controls .records-select-wrap select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  background-image: none;
+}
+
+.records-select-wrap > svg {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  color: var(--muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.records-count-field {
+  width: 76px;
+}
+
+.records-controls :is(select, input) {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 9px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+
+.records-controls :is(select, input):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.records-controls input[aria-invalid="true"] {
+  border-color: var(--rose);
+}
+
+.records-order {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--control);
+}
+
+.records-order button {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.records-order button.active {
+  color: var(--text);
+  background: var(--panel);
+}
+
+.records-order button:hover {
+  color: var(--text);
+}
+
+@media (max-width: 720px) {
+  .records-trigger span {
+    display: none;
+  }
+
+  .records-trigger {
+    width: 34px;
+    min-width: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .records-table :is(th, td) {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .records-controls :is(select, input) {
+    height: 40px;
+    font-size: var(--fs-md);
+  }
+
+  .records-order button {
+    min-height: 36px;
+  }
+}
+
 .what-if-controls {
   display: inline-flex;
   align-items: center;

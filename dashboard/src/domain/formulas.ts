@@ -1,5 +1,9 @@
 import type {
   EnergySnapshot,
+  DailyRecord,
+  DailyRecordValue,
+  DailyRecords,
+  DailyRecordsOptions,
   GreenTariffReconciliationValue,
   GreenTariffReport,
   GreenTariffReceiptReconciliation,
@@ -10,7 +14,7 @@ import type {
   ProductionProjectionPeriod,
   Tariff,
 } from './types'
-import type { Currency } from './money'
+import { rowRoiMoney, type Currency } from './money'
 
 export const PERCENT_DIVISOR = 100
 export const ELECTRIC_HEATING_REGULAR_PRICE_MULTIPLIER = 4.32 / 2.64
@@ -123,6 +127,53 @@ export function importTotal(row: EnergySnapshot) {
 export function solarCoveragePercent(consumed: number, imported: number) {
   if (consumed <= 0) return 0
   return ((consumed - imported) / consumed) * PERCENT_DIVISOR
+}
+
+export function dailyRecords(source: readonly MonthRow[], options: DailyRecordsOptions): DailyRecords {
+  const today = startOfLocalDay(options.today).getTime()
+  const launch = options.launchDate ? startOfLocalDay(options.launchDate).getTime() : -Infinity
+  const first = options.from ? startOfLocalDay(options.from).getTime() : -Infinity
+  const last = options.to ? startOfLocalDay(options.to).getTime() : Infinity
+  const from = Math.min(first, last)
+  const to = Math.max(first, last)
+  const rows = source.filter((row) => {
+    const day = startOfLocalDay(row.date).getTime()
+    return day < today && day > launch && day >= from && day <= to
+  }).sort((a, b) => a.date.getTime() - b.date.getTime())
+
+  function record(
+    metric: DailyRecord['metric'],
+    unit: DailyRecord['unit'],
+    valueFor: (row: MonthRow) => number | undefined,
+  ): DailyRecord {
+    const values: DailyRecordValue[] = []
+    for (const row of rows) {
+      const value = valueFor(row)
+      if (value === undefined || !Number.isFinite(value)) continue
+      values.push({ date: row.date, value })
+    }
+    const limit = options.limit !== undefined && Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 10
+    const latestFirst = (a: typeof values[number], b: typeof values[number]) => b.date.getTime() - a.date.getTime()
+    const lowestDays = [...values].sort((a, b) => a.value - b.value || latestFirst(a, b)).slice(0, limit)
+    const highestDays = [...values].sort((a, b) => b.value - a.value || latestFirst(a, b)).slice(0, limit)
+    return { metric, unit, lowest: lowestDays[0], highest: highestDays[0], lowestDays, highestDays }
+  }
+
+  return {
+    rows,
+    metrics: [
+      record('production', 'energy', (row) => row.production),
+      record('consumption', 'energy', (row) => row.consumedTotal),
+      record('import', 'energy', (row) => row.importTotal),
+      record('export', 'energy', exportTotal),
+      record('losses', 'energy', (row) => row.lossesDay === undefined || row.lossesNight === undefined
+        ? undefined : row.lossesDay + row.lossesNight),
+      record('solarCoverage', 'percent', (row) => row.consumedTotal > 0
+        ? solarCoveragePercent(row.consumedTotal, row.importTotal) : undefined),
+      record('roi', 'money', (row) => options.currency === 'USD' && !(row.usdRate > 0) && !row.roiUsd
+        ? undefined : rowRoiMoney(row, options.currency)),
+    ],
+  }
 }
 
 export function exportTotal(row: EnergySnapshot) {

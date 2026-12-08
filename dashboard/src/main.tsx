@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { configureDashboardAccess, getMonthDocumentUrl, loadDashboardData, loadPlantData, loadPlantGranularity } from "./data/supabase";
 import { useDashboardData } from "./data/use-dashboard-data";
+import { rememberedPortalPlantId, rememberPortalPlant } from "./data/portal-preferences";
 import { API_URL, APP_MODE, RUNTIME_ACCESS_TOKEN, SUPABASE_ANON_KEY, SUPABASE_URL } from "./config";
 import { moneyFromUah, moneyFromUsd, moneyToUah, rowRoiMoney, sumRowsFromUah, sumRowsRoiMoney, type Currency } from "./domain/money";
 import { calculateCommercialEndRecovery, calculatePayback } from "./domain/payback";
@@ -52,6 +53,7 @@ import {
 } from "./domain/formulas";
 import type { DataState, LoadedData, MonthRow, PlantComparison, PlantSpending, ProductionProjection, PvField, Tariff } from "./domain/types";
 import { PdfPreview } from "./PdfPreview";
+import { RecordsButton, RecordsModal } from "./Records";
 import {
   EMPTY_CALCULATION_LINK_STATE,
   activeCalculationLink,
@@ -2037,6 +2039,7 @@ function App({
   const [firstDay, setFirstDay] = useState("");
   const [secondDay, setSecondDay] = useState("");
   const [isDailyCompareOpen, setDailyCompareOpen] = useState(false);
+  const [recordsPeriod, setRecordsPeriod] = useState<"monthly" | "daily" | null>(null);
   const [firstPlantId, setFirstPlantId] = useState("");
   const [secondPlantId, setSecondPlantId] = useState("");
   const [plantComparisonMode, setPlantComparisonMode] = useState<PlantComparisonMode>("daily");
@@ -2226,6 +2229,7 @@ function App({
   useEffect(() => {
     if (viewMode !== "monthly") setMonthlyCompareOpen(false);
     if (viewMode !== "daily") setDailyCompareOpen(false);
+    setRecordsPeriod(null);
   }, [viewMode]);
 
   const readablePlantOptions = useMemo(
@@ -3448,6 +3452,7 @@ function App({
             firstDay,
             secondDay,
             isDailyCompareOpen,
+            recordsPeriod,
             t,
             currency,
             lang,
@@ -3470,6 +3475,8 @@ function App({
               setSecondDay={setSecondDay}
               isCompareOpen={isDailyCompareOpen}
               setCompareOpen={setDailyCompareOpen}
+              onRecordsOpen={() => setRecordsPeriod("daily")}
+              isRecordsOpen={recordsPeriod === "daily"}
               t={t}
               currency={currency}
               lang={lang}
@@ -3574,6 +3581,7 @@ function App({
             firstMonth,
             secondMonth,
             isMonthlyCompareOpen,
+            recordsPeriod,
             t,
             currency,
             lang,
@@ -3873,6 +3881,8 @@ function App({
                 onClick={() => setMonthlyCompareOpen(true)}
                 disabled={showPlaceholders}
               />
+              <RecordsButton lang={lang} onClick={() => setRecordsPeriod("monthly")}
+                disabled={showPlaceholders} isOpen={recordsPeriod === "monthly"} />
             </div>
           </div>
           {showPlaceholders ? (
@@ -3908,6 +3918,19 @@ function App({
         </LanguageContext.Provider>
           );
         })()}
+        {recordsPeriod ? (() => {
+          const hasMonthRange = recordsPeriod === "monthly" && range === "range" && rangeFromMonth && rangeToMonth;
+          const [fromMonth, toMonth] = rangeFromMonth <= rangeToMonth
+            ? [rangeFromMonth, rangeToMonth] : [rangeToMonth, rangeFromMonth];
+          const from = hasMonthRange ? new Date(`${fromMonth}-01T00:00:00`) : undefined;
+          const toStart = hasMonthRange ? new Date(`${toMonth}-01T00:00:00`) : undefined;
+          const to = toStart ? new Date(toStart.getFullYear(), toStart.getMonth() + 1, 0) : undefined;
+          return <RecordsModal
+            rows={recordsPeriod === "monthly" ? dataState.dailyRows : dailyRows}
+            options={{ today: new Date(), launchDate: dataState.launchDate, from, to, currency }}
+            lang={lang} t={t} onClose={() => setRecordsPeriod(null)}
+          />;
+        })() : null}
         {infoModalContent && (
           <div className="modal-backdrop" role="presentation" onMouseDown={() => setInfoModal(null)}>
             <section
@@ -4060,7 +4083,7 @@ function PortalRoot() {
       }
 
       const nextPlants = await getPortalPlants(apiUrl, activeSession.access_token, t);
-      const nextSelectedPlantId = nextPlants[0]?.id ?? "";
+      const nextSelectedPlantId = rememberedPortalPlantId(nextPlants);
       const nextDashboardData = nextSelectedPlantId
         ? await preloadPortalDashboard(apiUrl, nextSelectedPlantId, activeSession.access_token)
         : undefined;
@@ -4071,6 +4094,7 @@ function PortalRoot() {
       setPlants(nextPlants);
       setSelectedPlantId(nextSelectedPlantId);
       setDashboardData(nextDashboardData);
+      if (nextSelectedPlantId) rememberPortalPlant(nextSelectedPlantId);
     } catch (loadError) {
       clearPortalSession();
       setBusy(false);
@@ -4218,6 +4242,7 @@ function PortalRoot() {
       const nextDashboardData = await preloadPortalDashboard(apiUrl, plantId, session.access_token);
       setDashboardData(nextDashboardData);
       setSelectedPlantId(plantId);
+      rememberPortalPlant(plantId);
     } catch (selectionError) {
       if (previousPlantId) {
         configureDashboardAccess({
@@ -5167,7 +5192,7 @@ function PortalLoading({ label, lang, setLang }: PortalLoadingProps) {
           isLoading
           showSignOut
         />
-        <MonthlyPageSkeletonTail />
+        <LanguageContext.Provider value={lang}><MonthlyPageSkeletonTail /></LanguageContext.Provider>
         <MobileBottomNavigation
           t={t}
           viewMode="monthly"
@@ -5207,9 +5232,7 @@ function MonthlyPageSkeletonTail() {
           <div>
             <SkeletonText width="96px" height="18px" />
           </div>
-          <div className="data-section-actions">
-            <SkeletonText width="126px" height="28px" />
-          </div>
+          <PeriodActionsSkeleton />
         </div>
         <DataTableSkeleton />
       </section>
@@ -5236,14 +5259,20 @@ function DailyPageSkeleton() {
           <div>
             <SkeletonText width="96px" height="18px" />
           </div>
-          <div className="data-section-actions">
-            <SkeletonText width="112px" height="28px" />
-          </div>
+          <PeriodActionsSkeleton />
         </div>
         <DataTableSkeleton />
       </section>
     </>
   );
+}
+
+function PeriodActionsSkeleton() {
+  const lang = useLanguage();
+  return <div className="data-section-actions">
+    <PeriodCompareButton label={i18n[lang].compare} isOpen={false} onClick={() => {}} disabled />
+    <RecordsButton lang={lang} isOpen={false} onClick={() => {}} disabled />
+  </div>;
 }
 
 function PlantComparisonPageSkeleton() {
@@ -8028,6 +8057,8 @@ function DailyDashboard({
   setSecondDay,
   isCompareOpen,
   setCompareOpen,
+  onRecordsOpen,
+  isRecordsOpen,
   t,
   currency,
   lang,
@@ -8057,6 +8088,8 @@ function DailyDashboard({
   readonly setSecondDay: React.Dispatch<React.SetStateAction<string>>;
   readonly isCompareOpen: boolean;
   readonly setCompareOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  readonly onRecordsOpen: () => void;
+  readonly isRecordsOpen: boolean;
   readonly t: Record<string, string>;
   readonly currency: Currency;
   readonly lang: Lang;
@@ -8328,6 +8361,7 @@ function DailyDashboard({
               isOpen={isCompareOpen}
               onClick={() => setCompareOpen(true)}
             />
+            <RecordsButton lang={lang} onClick={onRecordsOpen} isOpen={isRecordsOpen} />
           </div>
         </div>
         <DataTable

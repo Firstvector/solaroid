@@ -6,7 +6,7 @@ product
 
 ## Users
 
-Solaroid is used by solar plant owners and operators who monitor production, inverter-reported losses, import/export balance, ROI, payback, forecasts, and plant-to-plant comparisons. The primary context is a Home Assistant dashboard, often on iPhone-sized screens, where users check status quickly and repeatedly rather than explore a marketing story.
+Solaroid used by solar plant owners and operators who monitor production, inverter-reported losses, import/export balance, ROI, payback, forecasts, and plant-to-plant comparisons. The primary context is a Home Assistant dashboard, often on iPhone-sized screens, where users check status quickly and repeatedly rather than explore a marketing story.
 
 ## Product Purpose
 

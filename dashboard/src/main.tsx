@@ -19,6 +19,8 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  ToggleLeft,
+  ToggleRight,
   X,
 } from "lucide-react";
 import { configureDashboardAccess, getMonthDocumentUrl, loadDashboardData, loadPlantData, loadPlantGranularity } from "./data/supabase";
@@ -27,7 +29,7 @@ import { rememberedPortalPlantId, rememberPortalPlant } from "./data/portal-pref
 import { API_URL, APP_MODE, RUNTIME_ACCESS_TOKEN, SUPABASE_ANON_KEY, SUPABASE_URL } from "./config";
 import { moneyFromUah, moneyFromUsd, moneyToUah, rowRoiMoney, sumRowsFromUah, sumRowsRoiMoney, type Currency } from "./domain/money";
 import { calculateCommercialEndRecovery, calculatePayback } from "./domain/payback";
-import { calculateForecast } from "./domain/forecast";
+import { calculateForecast, type ForecastResult } from "./domain/forecast";
 import { plantSpendingTypeLabel, plantSpendingTypeTotals } from "./domain/spendings";
 import type { GreenTariffReconciliationValue, GreenTariffReport, MonthReceipt, MonthTariffScenario } from "./domain/types";
 import {
@@ -41,6 +43,7 @@ import {
   importCostBreakdown,
   investmentUsdRateForDate,
   monthlyPaceEstimate,
+  monthlyPaceEstimateByZone,
   normalizedProductionPerformance,
   projectionCapacityRangeForRow,
   projectConsumptionWithoutPlant,
@@ -49,6 +52,7 @@ import {
   regularImportNightPrice,
   solarCoveragePercent,
   totalInvestmentMoney,
+  type EnergyByZone,
   type ImportCostBreakdown,
 } from "./domain/formulas";
 import type { DataState, LoadedData, MonthRow, PlantComparison, PlantSpending, ProductionProjection, PvField, Tariff } from "./domain/types";
@@ -248,6 +252,7 @@ const i18n = {
     estimatedForecast: "Projected",
     ofActual: "of actual",
     ofExpected: "of expected",
+    ofProjected: "of projected",
     expected: "Expected",
     expectedProduction: "Expected production",
     actual: "Actual",
@@ -586,6 +591,7 @@ const i18n = {
     estimatedForecast: "Прогноз",
     ofActual: "від факту",
     ofExpected: "від очікуваного",
+    ofProjected: "від прогнозу",
     expected: "Очікувано",
     expectedProduction: "Очікувана генерація",
     actual: "Факт",
@@ -2628,6 +2634,9 @@ function App({
       ),
     });
   }, [dataState.launchDate, dataState.projection, dataState.projectionIssue, dataState.sheetUpdatedAt, forecastCoordinate, monthlyCurrency, monthlySourceRows]);
+  const financeForecast = forecast && sameMonth(forecast.row.date, new Date()) && sameMonth(forecast.row.date, monthlyEstimateAsOf)
+    ? forecast
+    : undefined
 
   const commercialEndRecovery = useMemo(() => {
     if (!payback || dataState.projectionIssue === "invalid-history") return null;
@@ -3591,6 +3600,7 @@ function App({
             totals,
             payback,
             financeSummaryRow,
+            financeForecast,
             investmentByMonth,
             cumulativeRoiPercent,
             tariffOverrideMonths,
@@ -3687,7 +3697,7 @@ function App({
             }}
           >
             {showPlaceholders ? (
-              <ChartSkeleton variant="paired-line" inspectorItemCount={4} inspectorColumnCount={1} />
+              <ChartSkeleton variant="paired-line" inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle />
             ) : (
               <ProductionExportChart
                 rows={rows}
@@ -3774,11 +3784,12 @@ function App({
             }}
           >
             {showPlaceholders ? (
-              <ChartSkeleton variant="dual-axis-line" inspectorItemCount={3} inspectorColumnCount={2} />
+              <ChartSkeleton variant="dual-axis-line" inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle />
             ) : (
               <FinanceRoiChart
                 rows={rows}
                 currency={currency}
+                forecast={financeForecast}
                 investmentByMonth={investmentByMonth}
                 onSelectionChange={setFinanceSummaryRow}
                 fixedBarDensity
@@ -3808,7 +3819,7 @@ function App({
               ],
             }}
           >
-            {showPlaceholders ? <ChartSkeleton variant="paired" inspectorItemCount={3} inspectorColumnCount={2} /> : <ConsumptionMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
+            {showPlaceholders ? <ChartSkeleton variant="paired" inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle /> : <ConsumptionMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
           </ChartPanel>
           <ChartPanel
             className="dashboard-chart-import"
@@ -3826,7 +3837,7 @@ function App({
               ],
             }}
           >
-            {showPlaceholders ? <ChartSkeleton variant="stacked" inspectorItemCount={3} /> : <ImportMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
+            {showPlaceholders ? <ChartSkeleton variant="stacked" inspectorItemCount={3} inspectorProjectionToggle /> : <ImportMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
           </ChartPanel>
         </section>
 
@@ -3847,7 +3858,7 @@ function App({
               ],
             }}
           >
-            {showPlaceholders ? <ChartSkeleton variant="stacked" inspectorItemCount={3} /> : <LossesMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
+            {showPlaceholders ? <ChartSkeleton variant="stacked" inspectorItemCount={3} inspectorProjectionToggle /> : <LossesMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
           </ChartPanel>
         </section>
         </div>
@@ -5216,15 +5227,15 @@ function MonthlyPageSkeletonTail() {
     <>
       <div className="dashboard-charts">
       <section id="finance" className="chart-grid">
-        <ChartPanelSkeleton className="dashboard-chart-production" chartSkeletonVariant="paired-line" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={4} inspectorColumnCount={1} totalSummaryItemCount={3} totalSummaryColumnCount={1} />
-        <ChartPanelSkeleton className="dashboard-chart-finance" chartSkeletonVariant="dual-axis-line" hasLegend={false} hasHeaderInfo headerActionCount={2} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />
+        <ChartPanelSkeleton className="dashboard-chart-production" chartSkeletonVariant="paired-line" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle totalSummaryItemCount={3} totalSummaryColumnCount={1} />
+        <ChartPanelSkeleton className="dashboard-chart-finance" chartSkeletonVariant="dual-axis-line" hasLegend={false} hasHeaderInfo headerActionCount={2} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle totalSummaryItemCount={3} totalSummaryColumnCount={2} />
       </section>
       <section id="energy" className="chart-grid">
-        <ChartPanelSkeleton className="dashboard-chart-consumption" chartSkeletonVariant="paired" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />
-        <ChartPanelSkeleton className="dashboard-chart-import" chartSkeletonVariant="stacked" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
+        <ChartPanelSkeleton className="dashboard-chart-consumption" chartSkeletonVariant="paired" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle totalSummaryItemCount={3} totalSummaryColumnCount={2} />
+        <ChartPanelSkeleton className="dashboard-chart-import" chartSkeletonVariant="stacked" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorProjectionToggle totalSummaryItemCount={3} />
       </section>
       <section className="chart-grid">
-        <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
+        <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorProjectionToggle totalSummaryItemCount={3} />
       </section>
       </div>
       <section id="data" className="data-section">
@@ -5309,6 +5320,7 @@ interface ChartPanelSkeletonProps {
   readonly legendValueCount?: number;
   readonly inspectorItemCount?: number;
   readonly inspectorColumnCount?: number;
+  readonly inspectorProjectionToggle?: boolean;
   readonly totalSummaryItemCount?: number;
   readonly totalSummaryColumnCount?: number;
 }
@@ -5325,6 +5337,7 @@ function ChartPanelSkeleton({
   legendValueCount = 0,
   inspectorItemCount = 2,
   inspectorColumnCount = 1,
+  inspectorProjectionToggle = false,
   totalSummaryItemCount = 2,
   totalSummaryColumnCount = 1,
 }: ChartPanelSkeletonProps) {
@@ -5366,7 +5379,7 @@ function ChartPanelSkeleton({
           </div>
         ) : null}
       </div>
-      <ChartSkeleton variant={chartSkeletonVariant} inspectorItemCount={inspectorItemCount} inspectorColumnCount={inspectorColumnCount} />
+      <ChartSkeleton variant={chartSkeletonVariant} inspectorItemCount={inspectorItemCount} inspectorColumnCount={inspectorColumnCount} inspectorProjectionToggle={inspectorProjectionToggle} />
       {hasTotalSummary ? (
         <ChartInspectorSkeleton itemCount={totalSummaryItemCount} columnCount={totalSummaryColumnCount} />
       ) : null}
@@ -5378,13 +5391,15 @@ function ChartInspectorSkeleton({
   hasInfo = false,
   itemCount = 2,
   columnCount = 1,
+  projectionToggle = false,
 }: {
   readonly hasInfo?: boolean;
   readonly itemCount?: number;
   readonly columnCount?: number;
+  readonly projectionToggle?: boolean;
 }) {
   return (
-    <div className={`chart-inspector chart-inspector-skeleton${hasInfo ? " has-delta-info" : ""}`} aria-busy="true">
+    <div className={`chart-inspector chart-inspector-skeleton${hasInfo ? " has-delta-info" : ""}${projectionToggle ? " has-projection-switch" : ""}`} aria-busy="true">
       <table className={`chart-inspector-table${columnCount === 1 ? " is-two-column" : ""}`}>
         {columnCount === 1 ? (
           <colgroup>
@@ -5401,7 +5416,7 @@ function ChartInspectorSkeleton({
               {hasInfo ? <DisabledInfoIcon className="chart-inspector-info" size={12} /> : null}
             </th>
             {Array.from({ length: columnCount }).map((_, index) => (
-              <th key={index}><SkeletonText width="46px" height="12px" /></th>
+              <th key={index}><SkeletonText width={projectionToggle && index === 0 ? "72px" : "46px"} height="12px" /></th>
             ))}
           </tr>
         </thead>
@@ -5703,10 +5718,12 @@ function ChartSkeleton({
   variant = "paired",
   inspectorItemCount = 2,
   inspectorColumnCount = 1,
+  inspectorProjectionToggle = false,
 }: {
   readonly variant?: ChartSkeletonVariant;
   readonly inspectorItemCount?: number;
   readonly inspectorColumnCount?: number;
+  readonly inspectorProjectionToggle?: boolean;
 }) {
   const isPaired = variant !== "stacked";
   const hasLine = variant === "paired-line" || variant === "dual-axis-line";
@@ -5754,7 +5771,7 @@ function ChartSkeleton({
           </div>
         </div>
       </div>
-      <ChartInspectorSkeleton itemCount={inspectorItemCount} columnCount={inspectorColumnCount} />
+      <ChartInspectorSkeleton itemCount={inspectorItemCount} columnCount={inspectorColumnCount} projectionToggle={inspectorProjectionToggle} />
     </>
   );
 }
@@ -6706,6 +6723,7 @@ interface ChartInspectorSelection {
   readonly columns?: readonly string[];
   readonly columnWidths?: readonly string[];
   readonly items: readonly ChartInspectorItem[];
+  readonly projectedItems?: readonly ChartInspectorItem[];
 }
 
 function useChartInspector(inspectors: ReadonlyMap<string, ChartInspectorSelection>, initialKey?: string) {
@@ -6818,20 +6836,64 @@ function StackedComparisonValue({ value, comparison }: StackedComparisonValuePro
   );
 }
 
+function ChartInspectorModeSwitch({ projected, onToggle }: {
+  readonly projected: boolean
+  readonly onToggle: () => void
+}) {
+  const t = i18n[useLanguage()]
+  const ToggleIcon = projected ? ToggleRight : ToggleLeft
+  const label = `${t.value} / ${t.estimatedForecast}`
+  return (
+    <button
+      type="button"
+      className="chart-inspector-mode-switch"
+      role="switch"
+      aria-label={label}
+      aria-checked={projected}
+      title={label}
+      onClick={onToggle}
+    >
+      {projected ? t.estimatedForecast : t.value}
+      <ToggleIcon size={16} aria-hidden="true" />
+    </button>
+  )
+}
+
+function ChartInspectorModeSlot({ actual, projected, showProjected }: {
+  readonly actual: React.ReactNode
+  readonly projected?: React.ReactNode
+  readonly showProjected: boolean
+}) {
+  if (projected === undefined) return actual
+
+  // The inactive value still sizes the cell, but stays out of the accessibility tree.
+  return (
+    <span className="chart-inspector-mode-slot">
+      <span aria-hidden={showProjected || undefined}>{actual}</span>
+      <span aria-hidden={!showProjected || undefined}>{projected}</span>
+    </span>
+  )
+}
+
 function ChartInspector({
   selection,
   hint,
   onDeltaInfo,
+  projectionToggle = false,
 }: {
-  selection: ChartInspectorSelection | null;
-  hint: string;
-  onDeltaInfo?: (title: string, body: React.ReactNode) => void;
+  readonly selection: ChartInspectorSelection | null;
+  readonly hint: string;
+  readonly onDeltaInfo?: (title: string, body: React.ReactNode) => void;
+  readonly projectionToggle?: boolean;
 }) {
+  const [preferProjected, setPreferProjected] = useState(false)
   if (!selection) return <div className="chart-inspector chart-inspector-empty">{hint}</div>;
+  const projectedItems = projectionToggle ? selection.projectedItems : undefined
+  const showProjected = preferProjected && projectedItems !== undefined
   const hasInfo = Boolean(selection.infoAction || (selection.deltaInfo && onDeltaInfo));
   const columns = selection.columns ?? [];
   return (
-    <div className={`chart-inspector${hasInfo ? " has-delta-info" : ""}`}>
+    <div className={`chart-inspector${hasInfo ? " has-delta-info" : ""}${projectionToggle ? " has-projection-switch" : ""}`}>
       <table className={`chart-inspector-table${columns.length <= 1 ? " is-two-column" : ""}${selection.responsiveComparison ? " has-responsive-comparison" : ""}`}>
         {selection.columnWidths ? (
           <colgroup>
@@ -6870,29 +6932,45 @@ function ChartInspector({
                   </button>
                 ) : null}
               </th>
-              {columns.map((column) => <th scope="col" key={column}>{column}</th>)}
+              {columns.map((column, index) => (
+                <th scope="col" key={column} aria-label={index === 0 && projectedItems ? column : undefined}>
+                  {index === 0 && projectedItems ? (
+                    <ChartInspectorModeSwitch projected={showProjected} onToggle={() => setPreferProjected((value) => !value)} />
+                  ) : column}
+                </th>
+              ))}
             </tr>
           </thead>
         ) : null}
         <tbody>
-          {selection.items.map((item) => (
-            <tr key={`${item.label}-${item.color}`}>
-              <th scope="row">
-                <span className="chart-inspector-label">
-                  <i style={{ background: item.color }} />
-                  <span className={`chart-inspector-label-text${item.subLabel ? " has-sub-label" : ""}`}>
-                    <span>{item.label}</span>
-                    {item.subLabel ? <small>{item.subLabel}</small> : null}
+          {selection.items.map((actual, rowIndex) => {
+            const projected = projectedItems?.[rowIndex]
+            const item = showProjected && projected ? projected : actual
+            return (
+              <tr key={`${actual.label}-${actual.color}`}>
+                <th scope="row">
+                  <span className="chart-inspector-label">
+                    <i style={{ background: item.color }} />
+                    <span className={`chart-inspector-label-text${item.subLabel ? " has-sub-label" : ""}`}>
+                      <ChartInspectorModeSlot actual={actual.label} projected={projected?.label} showProjected={showProjected} />
+                      {item.subLabel ? <small>{item.subLabel}</small> : null}
+                    </span>
                   </span>
-                </span>
-              </th>
-              {columns.length
-                ? columns.map((column, index) => (
-                    <td key={column} title={item.cellTitles?.[index]} className={item.cellClassNames?.[index]}>{item.cells?.[index] ?? ""}</td>
-                  ))
-                : <td>{item.value}</td>}
-            </tr>
-          ))}
+                </th>
+                {columns.length
+                  ? columns.map((column, index) => (
+                      <td key={column} title={item.cellTitles?.[index]} className={item.cellClassNames?.[index]}>
+                        <ChartInspectorModeSlot
+                          actual={actual.cells?.[index] ?? ""}
+                          projected={projected ? projected.cells?.[index] ?? "" : undefined}
+                          showProjected={showProjected}
+                        />
+                      </td>
+                    ))
+                  : <td><ChartInspectorModeSlot actual={actual.value} projected={projected?.value} showProjected={showProjected} /></td>}
+              </tr>
+            )
+          })}
         </tbody>
         {selection.deltaInFooter && selection.delta ? (
           <tfoot>
@@ -6931,12 +7009,12 @@ function FixedChartAxis({ ticks, topForValue, currency, formatValue }: FixedChar
 }
 
 function EstimatedBarOutline({ x, y, width, height }: {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
 }) {
-  if (height <= 0) return null;
+  if (height <= 0) return null
 
   return (
     <rect
@@ -6947,8 +7025,46 @@ function EstimatedBarOutline({ x, y, width, height }: {
       height={height}
       rx="3"
       pointerEvents="none"
+      aria-hidden="true"
     />
-  );
+  )
+}
+
+function EstimatedStackedBarOutline({
+  x,
+  base,
+  width,
+  dayHeight,
+  nightHeight,
+}: {
+  readonly x: number
+  readonly base: number
+  readonly width: number
+  readonly dayHeight: number
+  readonly nightHeight: number
+}) {
+  const split = base - dayHeight
+  return (
+    <>
+      <EstimatedBarOutline x={x} y={split - nightHeight} width={width} height={dayHeight + nightHeight} />
+      {dayHeight > 0 && nightHeight > 0 ? (
+        <line
+          className="chart-estimate-outline"
+          x1={x}
+          x2={x + width}
+          y1={split}
+          y2={split}
+          pointerEvents="none"
+          aria-hidden="true"
+        />
+      ) : null}
+    </>
+  )
+}
+
+interface ProductionPaceEstimate {
+  readonly produced: number
+  readonly exported: number
 }
 
 function ProductionExportChart({
@@ -6979,11 +7095,12 @@ function ProductionExportChart({
     [displayRows, launchDate, projection],
   );
   const estimatedByMonth = useMemo(() => {
-    const estimates = new Map<string, number>();
+    const estimates = new Map<string, ProductionPaceEstimate>();
     if (!estimateAsOf) return estimates;
     displayRows.forEach((row) => {
-      const estimate = monthlyPaceEstimate(row.production, row.date, estimateAsOf);
-      if (estimate !== undefined) estimates.set(row.month, estimate);
+      const produced = monthlyPaceEstimate(row.production, row.date, estimateAsOf);
+      const exported = monthlyPaceEstimate(exportTotal(row), row.date, estimateAsOf);
+      if (produced !== undefined && exported !== undefined) estimates.set(row.month, { produced, exported });
     });
     return estimates;
   }, [displayRows, estimateAsOf]);
@@ -6992,7 +7109,7 @@ function ProductionExportChart({
       new Map(
         displayRows.map((row) => {
           const expected = expectedByMonth.get(row.month);
-          const expectedValue = expected ? formatChartEnergy(expected, "down", lang) : "";
+          const expectedValue = expected ? formatChartEnergy(expected, "down", lang) : "—";
           const actualValue = formatChartEnergy(row.production, "down", lang);
           const actualPerformance =
             expected && Number.isFinite(expected) && expected > 0
@@ -7004,11 +7121,27 @@ function ProductionExportChart({
             ? `${formatNumber((exported / row.production) * 100, 2, 2)}%`
             : "";
           const estimated = estimatedByMonth.get(row.month);
-          const estimatedValue = estimated === undefined ? "" : formatChartEnergy(estimated, "up", lang);
+          const estimatedValue = estimated ? formatChartEnergy(estimated.produced, "up", lang) : "";
           const estimatedPerformance =
-            estimated !== undefined && expected && Number.isFinite(expected) && expected > 0
-              ? `${formatNumber((estimated / expected) * 100, 2, 2)}%`
+            estimated && expected && Number.isFinite(expected) && expected > 0
+              ? `${formatNumber((estimated.produced / expected) * 100, 2, 2)}%`
               : "";
+          const estimatedExportPerformance = estimated?.produced
+            ? `${formatNumber((estimated.exported / estimated.produced) * 100, 2, 2)}%`
+            : ""
+          const metric = (label: string, value: string, performance: string, basis: string, color: string): ChartInspectorItem => {
+            const comparison = performance ? `${performance} ${basis}` : undefined
+            return {
+              label,
+              value: performance ? `${value} (${performance})` : value,
+              cells: [<StackedComparisonValue value={value} comparison={comparison} />, performance],
+              cellTitles: [undefined, comparison],
+              color,
+            }
+          }
+          const expectedItems: readonly ChartInspectorItem[] = expected || estimateAsOf
+            ? [{ label: t.expected, value: expectedValue, cells: [expectedValue, ""], color: colors.blue }]
+            : []
           return [
             row.month,
             {
@@ -7016,56 +7149,22 @@ function ProductionExportChart({
               responsiveComparison: true,
               columns: [t.value, t.performance],
               items: [
-                ...(expected
-                  ? [{ label: t.expected, value: expectedValue, cells: [expectedValue, ""], color: colors.blue }]
-                  : []),
-                {
-                  label: t.actual,
-                  value: actualPerformance ? `${actualValue} (${actualPerformance})` : actualValue,
-                  cells: [
-                    <StackedComparisonValue
-                      value={actualValue}
-                      comparison={actualPerformance ? `${actualPerformance} ${t.ofExpected}` : undefined}
-                    />,
-                    actualPerformance,
-                  ],
-                  cellTitles: [undefined, actualPerformance ? `${actualPerformance} ${t.ofExpected}` : undefined],
-                  color: colors.amber,
-                },
-                {
-                  label: t.export,
-                  value: exportPerformance ? `${exportValue} (${exportPerformance})` : exportValue,
-                  cells: [
-                    <StackedComparisonValue
-                      value={exportValue}
-                      comparison={exportPerformance ? `${exportPerformance} ${t.ofActual}` : undefined}
-                    />,
-                    exportPerformance,
-                  ],
-                  cellTitles: [undefined, exportPerformance ? `${exportPerformance} ${t.ofActual}` : undefined],
-                  color: colors.green,
-                },
-                ...(estimated === undefined
-                  ? []
-                  : [{
-                      label: t.estimatedForecast,
-                      value: estimatedPerformance ? `${estimatedValue} (${estimatedPerformance})` : estimatedValue,
-                      cells: [
-                        <StackedComparisonValue
-                          value={estimatedValue}
-                          comparison={estimatedPerformance ? `${estimatedPerformance} ${t.ofExpected}` : undefined}
-                        />,
-                        estimatedPerformance,
-                      ],
-                      cellTitles: [undefined, estimatedPerformance ? `${estimatedPerformance} ${t.ofExpected}` : undefined],
-                      color: colors.ink,
-                    }]),
+                ...expectedItems,
+                metric(t.actual, actualValue, actualPerformance, t.ofExpected, colors.amber),
+                metric(t.export, exportValue, exportPerformance, t.ofActual, colors.green),
               ],
+              projectedItems: estimated !== undefined && sameMonth(row.date, new Date())
+                ? [
+                    ...expectedItems,
+                    metric(t.estimatedForecast, estimatedValue, estimatedPerformance, t.ofExpected, colors.ink),
+                    metric(t.export, formatChartEnergy(estimated.exported, "up", lang), estimatedExportPerformance, t.ofProjected, colors.green),
+                  ]
+                : undefined,
             },
           ];
         }),
       ),
-    [displayRows, estimatedByMonth, expectedByMonth, lang, t.actual, t.estimatedForecast, t.export, t.expected, t.ofActual, t.ofExpected, t.performance, t.value],
+    [displayRows, estimateAsOf, estimatedByMonth, expectedByMonth, lang, t.actual, t.estimatedForecast, t.export, t.expected, t.ofActual, t.ofExpected, t.ofProjected, t.performance, t.value],
   );
   const latestRow = rows.at(-1);
   const { selection, selectedKey, target } = useChartInspector(inspectors, latestRow?.month);
@@ -7083,7 +7182,10 @@ function ProductionExportChart({
   const expectedValues = displayRows
     .map((row) => expectedByMonth.get(row.month))
     .filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0);
-  const max = axisMax(displayRows.flatMap((row) => [row.production, exportTotal(row), expectedByMonth.get(row.month) ?? 0, estimatedByMonth.get(row.month) ?? 0]));
+  const max = axisMax(displayRows.flatMap((row) => {
+    const estimated = estimatedByMonth.get(row.month)
+    return [row.production, exportTotal(row), expectedByMonth.get(row.month) ?? 0, estimated?.produced ?? 0, estimated?.exported ?? 0]
+  }));
   const band = dimensions.band;
   const bar = PAIRED_CHART_BAR_WIDTH;
   const plotStart = dimensions.plotStart;
@@ -7131,13 +7233,21 @@ function ProductionExportChart({
                   rx="3"
                   fill={colors.green}
                 />
-                {estimated !== undefined ? (
-                  <EstimatedBarOutline
-                    x={x - bar}
-                    y={y(estimated)}
-                    width={bar}
-                    height={pad.top + innerH - y(estimated)}
-                  />
+                {estimated ? (
+                  <>
+                    <EstimatedBarOutline
+                      x={x - bar}
+                      y={y(estimated.produced)}
+                      width={bar}
+                      height={pad.top + innerH - y(estimated.produced)}
+                    />
+                    <EstimatedBarOutline
+                      x={x}
+                      y={y(estimated.exported)}
+                      width={bar}
+                      height={pad.top + innerH - y(estimated.exported)}
+                    />
+                  </>
                 ) : null}
                 {inspector && (
                   <MonthTarget
@@ -7188,7 +7298,7 @@ function ProductionExportChart({
           </svg>
         </div>
       </div>
-      <ChartInspector selection={selection} hint={t.tapBar} />
+      <ChartInspector selection={selection} hint={t.tapBar} projectionToggle={estimateAsOf !== undefined} />
     </>
   );
 }
@@ -7215,11 +7325,41 @@ interface FinanceRoiPoint {
   readonly roiPct: number;
   readonly cumulative: number;
   readonly cumulativePct: number;
+  readonly projected?: Pick<ForecastResult, "roi" | "income" | "consumptionCost">
+}
+
+interface FinanceInspectorValues {
+  readonly savings: number
+  readonly payment: number
+  readonly consumption: number
+  readonly roiPct: number
+}
+
+function financeInspectorItems({ savings, payment, consumption, roiPct }: FinanceInspectorValues, currency: Currency, lang: Lang) {
+  const t = i18n[lang]
+  const share = (amount: number) => savings ? `${formatNumber((amount / savings) * 100, 2, 2)}%` : ""
+  const metric = (label: string, amount: number, performance: string, title: string, color: string): ChartInspectorItem => {
+    const value = formatDisplayMoney(amount, currency, lang)
+    return {
+      label,
+      value: performance ? `${value} (${performance})` : value,
+      cells: [value, performance],
+      cellTitles: [undefined, title],
+      color,
+    }
+  }
+
+  return [
+    metric(t.savings, savings, pct(roiPct), t.monthlyRoiPerformanceTitle, colors.mint),
+    metric(t.payment, payment, share(payment), t.monthlyPaymentPerformanceTitle, payment >= 0 ? colors.green : colors.rose),
+    metric(t.consumption, consumption, share(consumption), t.monthlyConsumptionPerformanceTitle, colors.ink),
+  ]
 }
 
 interface FinanceRoiChartProps {
   readonly rows: readonly MonthRow[];
   readonly currency: Currency;
+  readonly forecast?: ForecastResult;
   readonly investmentByMonth: ReadonlyMap<string, number>;
   readonly onSelectionChange: (row: MonthRow | null) => void;
   readonly fixedBarDensity?: boolean;
@@ -7228,6 +7368,7 @@ interface FinanceRoiChartProps {
 function FinanceRoiChart({
   rows,
   currency,
+  forecast,
   investmentByMonth,
   onSelectionChange,
   fixedBarDensity = false,
@@ -7245,71 +7386,41 @@ function FinanceRoiChart({
         const investment = investmentByMonth.get(row.month) ?? 0;
         const roiPct = investment > 0 ? (roi / investment) * 100 : 0;
         const cumulativePct = investment > 0 ? (cumulative / investment) * 100 : 0;
-        items.push({ row, savings, payment, roiPct, cumulative, cumulativePct });
+        const projected = forecast?.row.month === row.month ? forecast : undefined
+        items.push({ row, savings, payment, roiPct, cumulative, cumulativePct, projected });
         return items;
       }, []),
-    [currency, investmentByMonth, rows],
+    [currency, forecast, investmentByMonth, rows],
   );
   const displayRows = useMemo(() => (isMobile ? [...chronologicalRows].reverse() : chronologicalRows), [chronologicalRows, isMobile]);
   const inspectors = useMemo(
     () =>
       new Map(
         displayRows.map((item) => {
-          const savingsValue = formatDisplayMoney(item.savings, currency, lang);
-          const savingsPerformance = `${formatNumber(item.roiPct)}%`;
-          const paymentValue = formatDisplayMoney(item.payment, currency, lang);
-          const paymentPerformance = item.savings
-            ? `${formatNumber((item.payment / item.savings) * 100, 2, 2)}%`
-            : "";
-          const consumptionValue = formatDisplayMoney(item.savings - item.payment, currency, lang);
-          const consumptionPerformance = item.savings
-            ? `${formatNumber(((item.savings - item.payment) / item.savings) * 100, 2, 2)}%`
-            : "";
+          const { projected } = item
+          const investment = investmentByMonth.get(item.row.month) ?? 0
           return [
             item.row.month,
             {
               month: formatPeriodLabel(item.row, lang),
               columns: [t.value, t.performance],
-              items: [
-                {
-                  label: t.savings,
-                  value: `${savingsValue} (${savingsPerformance})`,
-                  cells: [savingsValue, savingsPerformance],
-                  cellTitles: [undefined, t.monthlyRoiPerformanceTitle],
-                  color: colors.mint,
-                },
-                {
-                  label: t.payment,
-                  value: paymentPerformance ? `${paymentValue} (${paymentPerformance})` : paymentValue,
-                  cells: [paymentValue, paymentPerformance],
-                  cellTitles: [undefined, t.monthlyPaymentPerformanceTitle],
-                  color: item.payment >= 0 ? colors.green : colors.rose,
-                },
-                {
-                  label: t.consumption,
-                  value: consumptionPerformance ? `${consumptionValue} (${consumptionPerformance})` : consumptionValue,
-                  cells: [consumptionValue, consumptionPerformance],
-                  cellTitles: [undefined, t.monthlyConsumptionPerformanceTitle],
-                  color: colors.ink,
-                },
-              ],
+              items: financeInspectorItems({
+                savings: item.savings,
+                payment: item.payment,
+                consumption: item.savings - item.payment,
+                roiPct: item.roiPct,
+              }, currency, lang),
+              projectedItems: projected ? financeInspectorItems({
+                savings: projected.roi,
+                payment: projected.income,
+                consumption: projected.consumptionCost,
+                roiPct: investment > 0 ? (projected.roi / investment) * 100 : 0,
+              }, currency, lang) : undefined,
             },
           ];
         }),
       ),
-    [
-      currency,
-      displayRows,
-      lang,
-      t.consumption,
-      t.monthlyConsumptionPerformanceTitle,
-      t.monthlyPaymentPerformanceTitle,
-      t.monthlyRoiPerformanceTitle,
-      t.payment,
-      t.performance,
-      t.savings,
-      t.value,
-    ],
+    [currency, displayRows, investmentByMonth, lang, t.performance, t.value],
   );
   const latestRow = rows.at(-1);
   const { selection, selectedKey, target } = useChartInspector(inspectors, latestRow?.month);
@@ -7322,7 +7433,9 @@ function FinanceRoiChart({
   const dimensions = chartDimensionsForItemCount(displayRows.length, isMobile, fixedBarDensity, pad.left, pad.right, chartViewportWidth);
   const width = dimensions.width;
   const innerH = height - pad.top - pad.bottom;
-  const moneyValues = displayRows.flatMap((item) => [item.savings, item.payment]);
+  const moneyValues = displayRows.flatMap(({ savings, payment, projected }) => projected
+    ? [savings, payment, projected.roi, projected.income]
+    : [savings, payment]);
   const cumulativePct = displayRows.map((item) => item.cumulativePct);
   const moneyMinValue = Math.min(0, ...moneyValues);
   const moneyMaxValue = Math.max(0, ...moneyValues);
@@ -7368,7 +7481,7 @@ function FinanceRoiChart({
             ))}
           </g>
           <line x1={pad.left} x2={width - pad.right} y1={zeroY} y2={zeroY} stroke={colors.ink} strokeWidth="1.5" />
-          {displayRows.map(({ row, savings, payment }, index) => {
+          {displayRows.map(({ row, savings, payment, projected }, index) => {
             const x = plotStart + band * index + band / 2;
             const inspector = inspectors.get(row.month);
             const savingsY = moneyY(savings);
@@ -7391,6 +7504,18 @@ function FinanceRoiChart({
                   rx="2"
                   fill={payment >= 0 ? colors.green : colors.rose}
                 />
+                {projected ? ([[-bar, projected.roi], [0, projected.income]] as const).map(([offset, value]) => {
+                  const projectedY = moneyY(value)
+                  return (
+                    <EstimatedBarOutline
+                      key={offset}
+                      x={x + offset}
+                      y={Math.min(projectedY, zeroY)}
+                      width={bar}
+                      height={Math.abs(zeroY - projectedY)}
+                    />
+                  )
+                }) : null}
                 {inspector && (
                   <MonthTarget
                     x={x - band / 2}
@@ -7438,7 +7563,7 @@ function FinanceRoiChart({
           ))}
         </div>
       </div>
-      <ChartInspector selection={selection} hint={t.tapBarOrDot} />
+      <ChartInspector selection={selection} hint={t.tapBarOrDot} projectionToggle />
     </>
   );
 }
@@ -7615,6 +7740,52 @@ function MoneyChart({
   );
 }
 
+interface EnergyMixValues {
+  readonly energy: EnergyByZone
+  readonly solar?: EnergyByZone
+}
+
+function energyMixSelections(
+  rows: readonly MonthRow[],
+  lang: Lang,
+  valuesFor: (row: MonthRow) => EnergyMixValues,
+  asOf?: Date,
+  [dayColor, nightColor]: readonly [string, string] = [colors.blue, colors.indigo],
+) {
+  const t = i18n[lang]
+  const format = (value: number) => formatChartEnergy(value, "up", lang)
+  const inspectors = new Map<string, ChartInspectorSelection>()
+  const estimatedByMonth = new Map<string, EnergyByZone>()
+  const today = new Date()
+
+  const itemsFor = (energy: EnergyByZone, solar?: EnergyByZone): readonly ChartInspectorItem[] => (
+    (["day", "night", "total"] as const).map((zone) => ({
+      label: t[zone],
+      value: solar ? formatConsumptionWithSolar(energy[zone], energy[zone] - solar[zone], lang) : format(energy[zone]),
+      cells: [format(energy[zone]), ...(solar ? [format(solar[zone])] : [])],
+      color: zone === "day" ? dayColor : zone === "night" ? nightColor : colors.ink,
+    }))
+  )
+
+  for (const row of rows) {
+    const { energy, solar } = valuesFor(row)
+    const projected = asOf ? monthlyPaceEstimateByZone(energy, row.date, asOf) : undefined
+    const projectedSolar = projected && solar && asOf ? monthlyPaceEstimateByZone(solar, row.date, asOf) : undefined
+    if (projected) estimatedByMonth.set(row.month, projected)
+
+    inspectors.set(row.month, {
+      month: formatPeriodLabel(row, lang),
+      columns: solar ? [t.value, t.solarCoverage] : [t.value],
+      items: itemsFor(energy, solar),
+      projectedItems: projected && sameMonth(row.date, today) && (!solar || projectedSolar)
+        ? itemsFor(projected, projectedSolar)
+        : undefined,
+    })
+  }
+
+  return { inspectors, estimatedByMonth }
+}
+
 function ImportMixChart({
   rows,
   estimateAsOf,
@@ -7628,41 +7799,12 @@ function ImportMixChart({
   const t = i18n[lang];
   const isMobile = useMediaQuery("(max-width: 820px)");
   const displayRows = useMemo(() => (isMobile ? newestFirst(rows) : rows), [isMobile, rows]);
-  const estimatedByMonth = useMemo(() => {
-    const estimates = new Map<string, number>();
-    if (!estimateAsOf) return estimates;
-    displayRows.forEach((row) => {
-      const estimate = monthlyPaceEstimate(row.importTotal, row.date, estimateAsOf);
-      if (estimate !== undefined) estimates.set(row.month, estimate);
-    });
-    return estimates;
-  }, [displayRows, estimateAsOf]);
-  const inspectors = useMemo(
-    () =>
-      new Map(
-        displayRows.map((row) => [
-          row.month,
-          {
-            month: formatPeriodLabel(row, lang),
-            columns: [t.value],
-            items: [
-              { label: t.day, value: formatChartEnergy(row.importDay, "up", lang), cells: [formatChartEnergy(row.importDay, "up", lang)], color: colors.blue },
-              { label: t.night, value: formatChartEnergy(row.importNight, "up", lang), cells: [formatChartEnergy(row.importNight, "up", lang)], color: colors.indigo },
-              { label: t.total, value: formatChartEnergy(row.importTotal, "up", lang), cells: [formatChartEnergy(row.importTotal, "up", lang)], color: colors.ink },
-              ...(estimatedByMonth.has(row.month)
-                ? [{
-                    label: t.estimatedForecast,
-                    value: formatChartEnergy(estimatedByMonth.get(row.month) ?? 0, "up", lang),
-                    cells: [formatChartEnergy(estimatedByMonth.get(row.month) ?? 0, "up", lang)],
-                    color: colors.ink,
-                  }]
-                : []),
-            ],
-          },
-        ]),
-      ),
-    [displayRows, estimatedByMonth, lang, t.day, t.estimatedForecast, t.night, t.total, t.value],
-  );
+  const { inspectors, estimatedByMonth } = useMemo(
+    () => energyMixSelections(displayRows, lang, (row) => ({
+      energy: { day: row.importDay, night: row.importNight, total: row.importTotal },
+    }), estimateAsOf),
+    [displayRows, estimateAsOf, lang],
+  )
   const latestRow = rows.at(-1);
   const { selection, selectedKey, target } = useChartInspector(inspectors, latestRow?.month);
   const [chartScrollRef, chartViewportWidth] = useDesktopChartEndScroll(isMobile, fixedBarDensity, rows.length, rows[0]?.month, latestRow?.month);
@@ -7671,7 +7813,7 @@ function ImportMixChart({
   const dimensions = chartDimensionsForItemCount(displayRows.length, isMobile, fixedBarDensity, pad.left, 0, chartViewportWidth);
   const width = dimensions.width;
   const innerH = height - pad.top - pad.bottom;
-  const max = axisMax(displayRows.flatMap((row) => [row.importTotal, estimatedByMonth.get(row.month) ?? 0]));
+  const max = axisMax(displayRows.flatMap((row) => [row.importTotal, estimatedByMonth.get(row.month)?.total ?? 0]));
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((tick) => max * tick);
   const band = dimensions.band;
   const bar = STACKED_CHART_BAR_WIDTH;
@@ -7712,12 +7854,13 @@ function ImportMixChart({
                   rx="3"
                   fill={colors.indigo}
                 />
-                {estimated !== undefined ? (
-                  <EstimatedBarOutline
+                {estimated ? (
+                  <EstimatedStackedBarOutline
                     x={x}
-                    y={base - (estimated / max) * innerH}
+                    base={base}
                     width={bar}
-                    height={(estimated / max) * innerH}
+                    dayHeight={(estimated.day / max) * innerH}
+                    nightHeight={(estimated.night / max) * innerH}
                   />
                 ) : null}
                 {inspector && (
@@ -7740,14 +7883,9 @@ function ImportMixChart({
           </svg>
         </div>
       </div>
-      <ChartInspector selection={selection} hint={t.tapBar} />
+      <ChartInspector selection={selection} hint={t.tapBar} projectionToggle={estimateAsOf !== undefined} />
     </>
   );
-}
-
-interface ConsumptionPaceEstimate {
-  readonly total: number;
-  readonly solar: number;
 }
 
 function ConsumptionMixChart({
@@ -7763,47 +7901,17 @@ function ConsumptionMixChart({
   const t = i18n[lang];
   const isMobile = useMediaQuery("(max-width: 820px)");
   const displayRows = useMemo(() => (isMobile ? newestFirst(rows) : rows), [isMobile, rows]);
-  const estimatedByMonth = useMemo(() => {
-    const estimates = new Map<string, ConsumptionPaceEstimate>();
-    if (!estimateAsOf) return estimates;
-    displayRows.forEach((row) => {
-      const total = monthlyPaceEstimate(row.consumedTotal, row.date, estimateAsOf);
-      const solar = monthlyPaceEstimate(row.consumedTotal - row.importTotal, row.date, estimateAsOf);
-      if (total !== undefined && solar !== undefined) estimates.set(row.month, { total, solar });
-    });
-    return estimates;
-  }, [displayRows, estimateAsOf]);
-  const inspectors = useMemo(
-    () =>
-      new Map(
-        displayRows.map((row) => {
-          const estimated = estimatedByMonth.get(row.month);
-          const estimatedTotalValue = estimated ? formatChartEnergy(estimated.total, "up", lang) : "";
-          const estimatedSolarValue = estimated ? formatChartEnergy(estimated.solar, "up", lang) : "";
-          return [
-            row.month,
-            {
-              month: formatPeriodLabel(row, lang),
-              columns: [t.value, t.solarCoverage],
-              items: [
-                { label: t.day, value: formatConsumptionWithSolar(row.consumedDay, row.importDay, lang), cells: [formatChartEnergy(row.consumedDay, "up", lang), formatChartEnergy(row.consumedDay - row.importDay, "up", lang)], color: colors.blue },
-                { label: t.night, value: formatConsumptionWithSolar(row.consumedNight, row.importNight, lang), cells: [formatChartEnergy(row.consumedNight, "up", lang), formatChartEnergy(row.consumedNight - row.importNight, "up", lang)], color: colors.indigo },
-                { label: t.total, value: formatConsumptionWithSolar(row.consumedTotal, row.importTotal, lang), cells: [formatChartEnergy(row.consumedTotal, "up", lang), formatChartEnergy(row.consumedTotal - row.importTotal, "up", lang)], color: colors.ink },
-                ...(estimated
-                  ? [{
-                  label: t.estimatedForecast,
-                  value: `${estimatedTotalValue} (${estimatedSolarValue})`,
-                  cells: [estimatedTotalValue, estimatedSolarValue],
-                  color: colors.ink,
-                    }]
-                  : []),
-              ],
-            },
-          ];
-        }),
-      ),
-    [displayRows, estimatedByMonth, lang, t.day, t.estimatedForecast, t.night, t.solarCoverage, t.total, t.value],
-  );
+  const { inspectors, estimatedByMonth } = useMemo(
+    () => energyMixSelections(displayRows, lang, (row) => ({
+      energy: { day: row.consumedDay, night: row.consumedNight, total: row.consumedTotal },
+      solar: {
+        day: row.consumedDay - row.importDay,
+        night: row.consumedNight - row.importNight,
+        total: row.consumedTotal - row.importTotal,
+      },
+    }), estimateAsOf),
+    [displayRows, estimateAsOf, lang],
+  )
   const latestRow = rows.at(-1);
   const { selection, selectedKey, target } = useChartInspector(inspectors, latestRow?.month);
   const [chartScrollRef, chartViewportWidth] = useDesktopChartEndScroll(isMobile, fixedBarDensity, rows.length, rows[0]?.month, latestRow?.month);
@@ -7834,7 +7942,7 @@ function ConsumptionMixChart({
             const nightH = (row.consumedNight / max) * innerH;
             const base = pad.top + innerH;
             const inspector = inspectors.get(row.month);
-            const estimated = estimatedByMonth.get(row.month)?.total;
+            const estimated = estimatedByMonth.get(row.month);
             return (
               <g key={row.month}>
                 <rect
@@ -7853,12 +7961,13 @@ function ConsumptionMixChart({
                   rx="3"
                   fill={colors.indigo}
                 />
-                {estimated !== undefined ? (
-                  <EstimatedBarOutline
+                {estimated ? (
+                  <EstimatedStackedBarOutline
                     x={x}
-                    y={base - (estimated / max) * innerH}
+                    base={base}
                     width={bar}
-                    height={(estimated / max) * innerH}
+                    dayHeight={(estimated.day / max) * innerH}
+                    nightHeight={(estimated.night / max) * innerH}
                   />
                 ) : null}
                 {inspector && (
@@ -7881,7 +7990,7 @@ function ConsumptionMixChart({
           </svg>
         </div>
       </div>
-      <ChartInspector selection={selection} hint={t.tapBar} />
+      <ChartInspector selection={selection} hint={t.tapBar} projectionToggle={estimateAsOf !== undefined} />
     </>
   );
 }
@@ -7899,45 +8008,12 @@ function LossesMixChart({
   const t = i18n[lang];
   const isMobile = useMediaQuery("(max-width: 820px)");
   const displayRows = useMemo(() => (isMobile ? newestFirst(rows) : rows), [isMobile, rows]);
-  const estimatedByMonth = useMemo(() => {
-    const estimates = new Map<string, number>();
-    if (!estimateAsOf) return estimates;
-    displayRows.forEach((row) => {
-      const estimate = monthlyPaceEstimate(lossesTotal(row), row.date, estimateAsOf);
-      if (estimate !== undefined) estimates.set(row.month, estimate);
-    });
-    return estimates;
-  }, [displayRows, estimateAsOf]);
-  const inspectors = useMemo(
-    () =>
-      new Map(
-        displayRows.map((row) => {
-          const lossesDay = row.lossesDay ?? 0;
-          const lossesNight = row.lossesNight ?? 0;
-          return [
-            row.month,
-            {
-              month: formatPeriodLabel(row, lang),
-              columns: [t.value],
-              items: [
-                { label: t.day, value: formatChartEnergy(lossesDay, "up", lang), cells: [formatChartEnergy(lossesDay, "up", lang)], color: colors.orange },
-                { label: t.night, value: formatChartEnergy(lossesNight, "up", lang), cells: [formatChartEnergy(lossesNight, "up", lang)], color: colors.rose },
-                { label: t.total, value: formatChartEnergy(lossesDay + lossesNight, "up", lang), cells: [formatChartEnergy(lossesDay + lossesNight, "up", lang)], color: colors.ink },
-                ...(estimatedByMonth.has(row.month)
-                  ? [{
-                      label: t.estimatedForecast,
-                      value: formatChartEnergy(estimatedByMonth.get(row.month) ?? 0, "up", lang),
-                      cells: [formatChartEnergy(estimatedByMonth.get(row.month) ?? 0, "up", lang)],
-                      color: colors.ink,
-                    }]
-                  : []),
-              ],
-            },
-          ];
-        }),
-      ),
-    [displayRows, estimatedByMonth, lang, t.day, t.estimatedForecast, t.night, t.total, t.value],
-  );
+  const { inspectors, estimatedByMonth } = useMemo(
+    () => energyMixSelections(displayRows, lang, (row) => ({
+      energy: { day: row.lossesDay ?? 0, night: row.lossesNight ?? 0, total: lossesTotal(row) },
+    }), estimateAsOf, [colors.orange, colors.rose]),
+    [displayRows, estimateAsOf, lang],
+  )
   const latestRow = rows.at(-1);
   const { selection, selectedKey, target } = useChartInspector(inspectors, latestRow?.month);
   const [chartScrollRef, chartViewportWidth] = useDesktopChartEndScroll(isMobile, fixedBarDensity, rows.length, rows[0]?.month, latestRow?.month);
@@ -7946,7 +8022,7 @@ function LossesMixChart({
   const dimensions = chartDimensionsForItemCount(displayRows.length, isMobile, fixedBarDensity, pad.left, 0, chartViewportWidth);
   const width = dimensions.width;
   const innerH = height - pad.top - pad.bottom;
-  const max = axisMax(displayRows.flatMap((row) => [lossesTotal(row), estimatedByMonth.get(row.month) ?? 0]));
+  const max = axisMax(displayRows.flatMap((row) => [lossesTotal(row), estimatedByMonth.get(row.month)?.total ?? 0]));
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((tick) => max * tick);
   const band = dimensions.band;
   const bar = STACKED_CHART_BAR_WIDTH;
@@ -7989,12 +8065,13 @@ function LossesMixChart({
                   rx="3"
                   fill={colors.rose}
                 />
-                {estimated !== undefined ? (
-                  <EstimatedBarOutline
+                {estimated ? (
+                  <EstimatedStackedBarOutline
                     x={x}
-                    y={base - (estimated / max) * innerH}
+                    base={base}
                     width={bar}
-                    height={(estimated / max) * innerH}
+                    dayHeight={(estimated.day / max) * innerH}
+                    nightHeight={(estimated.night / max) * innerH}
                   />
                 ) : null}
                 {inspector && (
@@ -8017,7 +8094,7 @@ function LossesMixChart({
           </svg>
         </div>
       </div>
-      <ChartInspector selection={selection} hint={t.tapBar} />
+      <ChartInspector selection={selection} hint={t.tapBar} projectionToggle={estimateAsOf !== undefined} />
     </>
   );
 }

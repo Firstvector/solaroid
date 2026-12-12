@@ -20,6 +20,7 @@ import {
   importTotal,
   investmentUsdRateForDate,
   monthlyPaceEstimate,
+  monthlyPaceEstimateByZone,
   netExportPrice,
   netExportNightPrice,
   normalizedProductionPerformance,
@@ -194,6 +195,25 @@ describe('energy totals', () => {
     expect(monthlyPaceEstimate(10, month, new Date(2026, 10, 1, 6))).toBeCloseTo(300)
     expect(monthlyPaceEstimate(15, month, new Date(2026, 10, 2, 12))).toBeCloseTo(300)
     expect(monthlyPaceEstimate(764.7, new Date(2026, 9, 1), asOf)).toBeUndefined()
+  })
+
+  it('projects day, night, and total with the same pace, including solar consumption', () => {
+    const month = new Date(2026, 10, 1)
+    const asOf = new Date(2026, 10, 11)
+
+    expect(monthlyPaceEstimateByZone({ day: 600, night: 200, total: 800 }, month, asOf))
+      .toEqual({ day: 1800, night: 600, total: 2400 })
+    expect(monthlyPaceEstimateByZone({ day: 450, night: 100, total: 550 }, month, asOf))
+      .toEqual({ day: 1350, night: 300, total: 1650 })
+  })
+
+  it('preserves a zero zone and only projects the active month', () => {
+    const month = new Date(2026, 10, 1)
+    const energy = { day: 10, night: 0, total: 10 }
+
+    expect(monthlyPaceEstimateByZone(energy, month, new Date(2026, 10, 1, 6)))
+      .toEqual({ day: 300, night: 0, total: 300 })
+    expect(monthlyPaceEstimateByZone(energy, month, new Date(2026, 11, 1))).toBeUndefined()
   })
 
   it('calculates consumption, import, and grid balance', () => {

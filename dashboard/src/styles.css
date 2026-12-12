@@ -1744,6 +1744,10 @@ h2 {
     min-width: 0;
   }
 
+  .dashboard-chart-finance > .chart-inspector {
+    align-self: start;
+  }
+
   .dashboard-chart-production {
     grid-area: production;
   }
@@ -2017,6 +2021,52 @@ h2 {
   background: transparent;
 }
 
+.chart-inspector-mode-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  padding: 0;
+  font: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: top;
+  color: inherit;
+  background: transparent;
+  border: 0;
+}
+
+.chart-inspector-mode-switch::before {
+  position: absolute;
+  inset: -4px -2px;
+  content: "";
+}
+
+.chart-inspector-mode-switch:hover,
+.chart-inspector-mode-switch[aria-checked="true"] {
+  color: var(--text);
+}
+
+.chart-inspector-mode-switch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.chart-inspector-mode-slot {
+  display: grid;
+  min-width: 0;
+}
+
+.chart-inspector-mode-slot > span {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.chart-inspector-mode-slot > span[aria-hidden="true"] {
+  visibility: hidden;
+}
+
 .chart-inspector-table.is-two-column .chart-inspector-label-column {
   width: 33.3333%;
 }
@@ -2025,15 +2075,9 @@ h2 {
   width: 66.6667%;
 }
 
-:is(.dashboard-chart-production, .dashboard-chart-finance)
+.dashboard-chart-finance
   .chart-inspector-table:not(.is-two-column)
-  :is(th, td):first-child {
-  width: 36%;
-}
-
-:is(.dashboard-chart-production, .dashboard-chart-finance)
-  .chart-inspector-table:not(.is-two-column)
-  :is(th, td):nth-child(2) {
+  :is(th, td):is(:first-child, :nth-child(2)) {
   width: 36%;
 }
 
@@ -2043,31 +2087,22 @@ h2 {
   width: 28%;
 }
 
-:is(.dashboard-chart-import, .dashboard-chart-losses)
+:is(.dashboard-chart-production, .dashboard-chart-import, .dashboard-chart-losses)
   .chart-inspector-table.is-two-column
   .chart-inspector-label-column {
-  width: 26%;
+  width: var(--energy-inspector-label-width, 26%);
 }
 
-:is(.dashboard-chart-import, .dashboard-chart-losses)
+:is(.dashboard-chart-production, .dashboard-chart-import, .dashboard-chart-losses)
   .chart-inspector-table.is-two-column
   .chart-inspector-value-column {
-  width: 74%;
+  width: auto;
 }
 
-.dashboard-chart-consumption
+:is(.dashboard-chart-production, .dashboard-chart-consumption)
   .chart-inspector-table:not(.is-two-column)
   :is(th, td):first-child {
-  width: 26%;
-}
-
-.dashboard-chart-consumption
-  .chart-inspector-table:not(.is-two-column)
-  :is(th, td):nth-child(2),
-.dashboard-chart-consumption
-  .chart-inspector-table:not(.is-two-column)
-  :is(th, td):nth-child(3) {
-  width: 37%;
+  width: var(--energy-inspector-label-width, 26%);
 }
 
 .chart-inspector thead th {
@@ -2426,22 +2461,40 @@ h2 {
 }
 
 @media (max-width: 820px) {
+  :is(.dashboard-chart-production, .dashboard-chart-consumption, .dashboard-chart-import, .dashboard-chart-losses) .chart-inspector {
+    container-type: inline-size;
+    /* Resolve the share as a length before fixed table layout. */
+    --energy-inspector-label-width: max(27cqi, 6.25rem);
+  }
+
   .dashboard-chart-production
-    .chart-inspector-table.has-responsive-comparison
+    :is(.chart-inspector-table.has-responsive-comparison, .has-projection-switch .chart-inspector-table)
     :is(thead th, tbody td):nth-child(3) {
     display: none;
   }
 
-  .dashboard-chart-production
-    .chart-inspector-table.has-responsive-comparison
-    :is(th, td):first-child {
-    width: 33.3333%;
+  .dashboard-chart-production .chart-inspector-table tbody th {
+    padding-inline-end: 4px;
   }
 
-  .dashboard-chart-production
-    .chart-inspector-table.has-responsive-comparison
-    :is(th, td):nth-child(2) {
-    width: 66.6667%;
+  :is(.dashboard-chart-consumption, .dashboard-chart-import, .dashboard-chart-losses)
+    .has-projection-switch :is(thead th, tbody th, tbody td),
+  .dashboard-chart-production .has-projection-switch :is(thead th:not(:first-child), tbody td) {
+    padding-inline: 6px;
+  }
+
+  .dashboard-chart-production .has-projection-switch tbody tr:not(:first-child) {
+    height: 47px;
+  }
+
+  .has-projection-switch .stacked-comparison-value small {
+    white-space: normal;
+  }
+}
+
+@media (max-width: 360px) {
+  .dashboard-chart-consumption .has-projection-switch .chart-inspector-table :is(th, td) {
+    padding-inline: 3px;
   }
 }
 
@@ -5287,6 +5340,11 @@ tbody tr:hover {
   width: 10px;
   height: 10px;
   border-radius: 3px;
+}
+
+.chart-inspector-skeleton :is(.chart-inspector-period, .chart-inspector-label, .skeleton-text) {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .chart-inspector-skeleton :is(thead th:not(:first-child), tbody td) .skeleton-text {

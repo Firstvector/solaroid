@@ -70,6 +70,24 @@ export const Input = z.object({
   }),
 })
 
+const GridDay = z.object({
+  date: z.string().date()
+    .refine((date) => !date.startsWith('0000-'), 'Date must use a positive year')
+    .transform((date) => date as Solaroid.Supabase.Date.Ymd),
+  outageSeconds: z.number().int().nonnegative(),
+  observedSeconds: z.number().int().min(1).max(26 * 3600),
+}).strict().refine((day) => day.outageSeconds <= day.observedSeconds, {
+  path: ['outageSeconds'],
+  message: 'Outage duration cannot exceed observed duration',
+})
+
+export const GridHistoryInput = z.object({
+  gridDays: z.array(GridDay).min(1).max(31),
+}).strict().refine(({ gridDays }) => new Set(gridDays.map(({ date }) => date)).size === gridDays.length, {
+  path: ['gridDays'],
+  message: 'Grid days must have distinct dates',
+})
+
 export const Panel = z.object({
   azimuth: NumberFinite,
   power: z.number().finite().positive(),

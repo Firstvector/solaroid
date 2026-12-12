@@ -46,6 +46,7 @@ class SolaroidConfig:
     payload: dict[str, Any]
     dtek: DtekConfig
     notifications: NotificationsConfig
+    gridVoltageSensors: tuple[str, ...] = ()
 
     @cached_property
     def url(self) -> str:
@@ -80,5 +81,6 @@ def load_config(path: Path = CONFIG_PATH) -> SolaroidConfig:
 
     data.setdefault("notifications", {"mobileServices": ("notify.notify_admins",)})
     data["notifications"] = NotificationsConfig(**data["notifications"])
+    data["gridVoltageSensors"] = tuple(data.get("gridVoltageSensors") or ())
 
     return SolaroidConfig(**data)

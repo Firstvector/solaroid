@@ -352,5 +352,6 @@ def test_loads_without_top_level_interval_minutes(tmp_path) -> None:
     assert loaded.dtek.intervalMinutes == 60
     assert loaded.dtek.department == "dnem"
     assert loaded.dtek.accountId == 120002030125
+    assert loaded.gridVoltageSensors == ()
     assert loaded.payload["today"]["currency"] == {"uahUsd": 0, "uahEur": 0}
     assert "export" not in loaded.payload["thisMonth"]["monetary"]

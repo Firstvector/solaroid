@@ -1,5 +1,9 @@
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from os import environ
 from typing import Any, Callable, TypeAlias
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from requests import request, Response, utils as requests_utils
 
@@ -8,6 +12,12 @@ CallService: TypeAlias = Callable[[str, dict[str, Any]], None]
 
 class HomeAssistantError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class HistoryState:
+    at: datetime
+    state: str | None
 
 
 def _ha_request(method: str, path: str, json: dict | None = None) -> Response:
@@ -58,6 +68,64 @@ def get_instance_name() -> str:
         return name.strip()
     except Exception as error:
         raise HomeAssistantError("Failed to read Home Assistant instance name") from error
+
+
+def get_time_zone() -> ZoneInfo:
+    try:
+        return ZoneInfo(_ha_request("get", "/config").json()["time_zone"])
+    except Exception as error:
+        raise HomeAssistantError("Failed to read Home Assistant time zone") from error
+
+
+def get_entity_ids() -> set[str]:
+    try:
+        states = _ha_request("get", "/states").json()
+        if not isinstance(states, list):
+            raise ValueError("Expected a list of states")
+        return {state["entity_id"] for state in states}
+    except Exception as error:
+        raise HomeAssistantError("Failed to list Home Assistant entities") from error
+
+
+def get_state_history(
+    entity_ids: tuple[str, ...], start: datetime, end: datetime,
+) -> dict[str, list[HistoryState]]:
+    # HA's query bounds are exclusive. Include a transition exactly at our start.
+    start = start - timedelta(milliseconds=1)
+    query = urlencode({
+        "filter_entity_id": ",".join(entity_ids),
+        "end_time": end.isoformat(),
+        "minimal_response": "1",
+        "no_attributes": "1",
+    })
+
+    try:
+        path = f"/history/period/{requests_utils.quote(start.isoformat(), safe='')}?{query}"
+        data = _ha_request("get", path).json()
+        if not isinstance(data, list):
+            raise ValueError("Expected a list of entity histories")
+
+        result: dict[str, list[HistoryState]] = {}
+        for states in data:
+            if not isinstance(states, list):
+                raise ValueError("Expected a list of states")
+            if not states:
+                continue
+
+            entity_id = states[0]["entity_id"]
+            if entity_id not in entity_ids or entity_id in result:
+                raise ValueError("Unexpected history entity")
+
+            samples = []
+            for state in states:
+                at = datetime.fromisoformat(state.get("last_updated") or state["last_changed"])
+                if at.tzinfo is None:
+                    raise ValueError("History timestamp has no time zone")
+                samples.append(HistoryState(at.astimezone(UTC), state["state"]))
+            result[entity_id] = samples
+        return result
+    except Exception as error:
+        raise HomeAssistantError("Failed to read grid voltage history") from error
 
 
 def call_service(service: str, data: dict[str, Any]) -> None:

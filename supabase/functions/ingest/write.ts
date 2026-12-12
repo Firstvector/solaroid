@@ -2,7 +2,7 @@ import type { SupabaseClient } from './client.ts'
 import { CurrencyRates } from './currency.ts'
 import { Dam } from './dam.ts'
 import { ForbiddenError } from './errors.ts'
-import { Input } from './schema.ts'
+import { GridHistoryInput, Input } from './schema.ts'
 import { dateUtil } from './utils/date.ts'
 
 function exportSplit(value: Input['today']['export']) {
@@ -82,7 +82,21 @@ async function write(request: Request, token: Solaroid.Supabase.Access.Token, cl
     throw new ForbiddenError()
   }
 
-  const input = Input.parse(await request.json())
+  const body: unknown = await request.json()
+
+  if (body && typeof body === 'object' && 'gridDays' in body) {
+    const { gridDays } = GridHistoryInput.parse(body)
+    await client.upsertGridDays(gridDays.map((day) => ({
+      plant_id: token.plant_id,
+      date: day.date,
+      outage_seconds: day.outageSeconds,
+      observed_seconds: day.observedSeconds,
+    })))
+
+    return { gridDaysStored: gridDays.length }
+  }
+
+  const input = Input.parse(body)
   const currency = await new CurrencyRates({ store: client }).resolve(input.today.currency)
   const rows = getRows(input, token, currency)
 

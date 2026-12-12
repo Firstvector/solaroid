@@ -54,6 +54,27 @@ export function monthlyPaceEstimate(value: number, month: Date, asOf: Date) {
   return (value / elapsedDays) * monthDays
 }
 
+export interface EnergyByZone {
+  readonly day: number
+  readonly night: number
+  readonly total: number
+}
+
+export function monthlyPaceEstimateByZone(
+  energy: EnergyByZone,
+  month: Date,
+  asOf: Date,
+): EnergyByZone | undefined {
+  const total = monthlyPaceEstimate(energy.total, month, asOf)
+  if (total === undefined) return undefined
+
+  const day = monthlyPaceEstimate(energy.day, month, asOf)
+  const night = monthlyPaceEstimate(energy.night, month, asOf)
+  if (day === undefined || night === undefined) return undefined
+
+  return { day, night, total }
+}
+
 function spendingApplies(spending: PlantSpending, throughMonth?: Date) {
   return !throughMonth || monthIndex(spending.date) <= monthIndex(throughMonth)
 }

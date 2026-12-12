@@ -98,6 +98,22 @@ describe('forecast calculations', () => {
     expect(forecast?.income).toBe(3300)
   })
 
+  it.each([
+    { currency: 'UAH', payment: -1320, consumptionCost: 3300 },
+    { currency: 'USD', payment: -30, consumptionCost: 75 },
+  ] as const)('projects consumption cost and a negative payment in $currency', ({ currency, payment, consumptionCost }) => {
+    const forecast = calculateForecast({
+      rows: [month({ date: '2026-06-01', production: 60, electricitySavings: 660, electricityPayment: -440, usdRate: 44 })],
+      currency,
+      today: new Date('2026-06-10T00:00:00'),
+      projectMonthValue: (value) => value * 2,
+      projectProductionValue: () => 180,
+    })
+
+    expect(forecast?.income).toBe(payment)
+    expect(forecast?.consumptionCost).toBe(consumptionCost)
+  })
+
   it('returns null without rows', () => {
     expect(calculateForecast({ rows: [], currency: 'UAH', projectMonthValue: (value) => value })).toBeNull()
   })

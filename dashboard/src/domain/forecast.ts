@@ -10,6 +10,7 @@ export interface ForecastResult {
   readonly roiDelta: number
   readonly income: number
   readonly incomeDelta: number
+  readonly consumptionCost: number
 }
 
 export function calculateForecast({
@@ -47,6 +48,7 @@ export function calculateForecast({
     roiDelta: previousMonthRow ? roi - previousRoi : 0,
     income,
     incomeDelta: previousMonthRow ? income - previousIncome : 0,
+    consumptionCost: roi - income,
   }
 }
 

@@ -222,6 +222,15 @@ declare global {
       }
     }
 
+    namespace Grid {
+      interface Day {
+        readonly plant_id: Plant.Id
+        readonly date: Date.Ymd
+        readonly outage_seconds: number
+        readonly observed_seconds: number
+      }
+    }
+
     namespace Access {
       type Kind = 'ingest' | 'auth'
       type Scope = 'loc'

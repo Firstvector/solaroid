@@ -65,6 +65,7 @@ Canonical tables:
 
 - `plants`: plant ID, launch date, optional commercial date, and optional electric-heating import threshold. A null `commercial_date` means the plant is non-commercial.
 - `days`: daily cumulative snapshots, including production, day/night export, import, consumption, inverter-reported losses, and daily currency rates.
+- `plant_grid_days`: confirmed grid outage and observed seconds by plant and Home Assistant local date. Separate from energy snapshots, so backfill does not require matching `days` rows.
 - `months`: monthly cumulative snapshots, including production, day/night export, import, consumption, inverter-reported losses, and optional manual USD/UAH fallback rates.
 - `month_tariffs`: immutable monthly import/export tariffs and export taxes.
 - `currency_rates`: shared daily USD/UAH and EUR/UAH source cache used by telemetry ingestion.
@@ -176,6 +177,14 @@ interface Input {
   }
 }
 ```
+
+Grid history uses a separate JSON body on the same POST route, with the same raw ingest token:
+
+```json
+{"gridDays":[{"date":"2026-12-10","outageSeconds":21600,"observedSeconds":79200}]}
+```
+
+Each batch contains 1-31 distinct dates. The function derives `plant_id` from the token and replaces totals on conflict with `(plant_id, date)`. It returns `{"ok":true,"gridDaysStored":1}` for the example. Retries do not add durations twice. No change to the telemetry payload or dashboard GET responses.
 
 ### Read
 
@@ -783,6 +792,20 @@ monetary:
 ```
 
 The addon posts on the existing anchored 20-minute schedule. Each shot reads Home Assistant and utility-meter values once, builds one payload, and sends it up to three times when the request fails with a connection/timeout error, HTTP `408`/`429`, or any `5xx`. Request timeouts increase by attempt: 30 seconds, 60 seconds, then 90 seconds. The two retry delays are approximately 20 and 70 seconds with bounded jitter. Every attempt reuses the identical payload, which is safe because the telemetry writes are idempotent upserts or updates. Ordinary `4xx` responses are not retried. A recovered retry is logged without creating a Home Assistant notification; notifications are sent only after the retry budget is exhausted.
+
+### Grid outage history
+
+The add-on uses the existing HA API connection to find one complete `grid_l1_voltage`, `grid_l2_voltage`, `grid_l3_voltage` sensor group with the same prefix. The prefix can vary or be absent. No new HA helpers, permissions, or tokens. Leave `gridVoltageSensors` empty for discovery. If several groups match or your sensors use different names, set the list to the three utility-side voltage sensor IDs. An incomplete or ambiguous group does not stop energy sync.
+
+A recorded `0 V` on any phase counts as grid unavailable. A positive reading is present; all three must be present to count the grid as up. Unknown, unavailable, and missing states do not imply an outage. Overlapping phase losses count once. Durations use HA-local dates and elapsed seconds across midnight and daylight-saving changes.
+
+The background worker backfills retained detailed phase history in bounded day windows, newest first. It also syncs new states roughly every 20 minutes, with a one-minute lag for Recorder commits. It resumes from `/data/solaroid-grid-history.json` after a restart and only advances past observed totals after the batch is acknowledged. Recorder or backend failures do not prevent energy ingestion. Raw voltage readings and event timestamps are not sent to Supabase.
+
+Days with no known time have no stored row. For a closed 24-hour day, 6 hours of outage and 22 observed hours mean 16 hours up and 2 hours unknown. Purged history and explicit unavailability cannot be recovered from hourly HA statistics. An HA or Recorder interruption that leaves no state change in the archive cannot be distinguished from a held reading.
+
+Apply the `plant_grid_days` migration and deploy the updated `ingest` function before rolling out the add-on. Grid totals are stored only; no dashboard UI or public read endpoint yet.
+
+### Utility meter and notifications
 
 During the first three days of a month, the addon expects the previous month's completed utility reading. Complete active automated readings dated within the final three calendar days count as month-end readings. If they are not published yet, the addon preserves the last complete payload and retries on the normal utility-meter interval without creating a fetch-failure notification.
 

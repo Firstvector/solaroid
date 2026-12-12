@@ -117,6 +117,14 @@ export class SupabaseClient implements
     if (error) throw new Error(`upsert failed on ${table}`, { cause: error })
   }
 
+  async upsertGridDays(rows: readonly Solaroid.Supabase.Grid.Day[]): Promise<void> {
+    const { error } = await this.client
+      .from('plant_grid_days')
+      .upsert(rows, { onConflict: 'plant_id,date' })
+
+    if (error) throw new Error('upsert failed on plant_grid_days', { cause: error })
+  }
+
   async updatePlantRow(
     table: string,
     row: Solaroid.Supabase.Json,

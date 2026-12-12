@@ -2,7 +2,7 @@
 url: https://github.com/Firstvector/solaroid
 name: Solaroid
 slug: solaroid
-version: 0.1.32
+version: 0.1.33
 description: Push Home Assistant solar telemetry and utility meter readings to Solaroid backend.
 init: false
 arch:
@@ -17,6 +17,7 @@ panel_icon: mdi:solar-power
 options:
   api: "https://PROJECT.supabase.co"
   token: ""
+  gridVoltageSensors: []
   dtek:
     department: dnem
     accountId: 120000000000
@@ -65,6 +66,8 @@ options:
 schema:
   api: "url"
   token: "password"
+  gridVoltageSensors:
+    - "str"
   dtek:
     department: "list(dnem|krem|kem|oem)"
     accountId: "int(0,)"

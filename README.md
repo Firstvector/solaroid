@@ -65,7 +65,6 @@ Canonical tables:
 
 - `plants`: plant ID, launch date, optional commercial date, and optional electric-heating import threshold. A null `commercial_date` means the plant is non-commercial.
 - `days`: daily cumulative snapshots, including production, day/night export, import, consumption, inverter-reported losses, and daily currency rates.
-- `plant_grid_days`: confirmed grid outage and observed seconds by plant and Home Assistant local date. Separate from energy snapshots, so backfill does not require matching `days` rows.
 - `months`: monthly cumulative snapshots, including production, day/night export, import, consumption, inverter-reported losses, and optional manual USD/UAH fallback rates.
 - `month_tariffs`: immutable monthly import/export tariffs and export taxes.
 - `currency_rates`: shared daily USD/UAH and EUR/UAH source cache used by telemetry ingestion.
@@ -177,14 +176,6 @@ interface Input {
   }
 }
 ```
-
-Grid history uses a separate JSON body on the same POST route, with the same raw ingest token:
-
-```json
-{"gridDays":[{"date":"2026-12-10","outageSeconds":21600,"observedSeconds":79200}]}
-```
-
-Each batch contains 1-31 distinct dates. The function derives `plant_id` from the token and replaces totals on conflict with `(plant_id, date)`. It returns `{"ok":true,"gridDaysStored":1}` for the example. Retries do not add durations twice. No change to the telemetry payload or dashboard GET responses.
 
 ### Read
 
@@ -793,19 +784,34 @@ monetary:
 
 The addon posts on the existing anchored 20-minute schedule. Each shot reads Home Assistant and utility-meter values once, builds one payload, and sends it up to three times when the request fails with a connection/timeout error, HTTP `408`/`429`, or any `5xx`. Request timeouts increase by attempt: 30 seconds, 60 seconds, then 90 seconds. The two retry delays are approximately 20 and 70 seconds with bounded jitter. Every attempt reuses the identical payload, which is safe because the telemetry writes are idempotent upserts or updates. Ordinary `4xx` responses are not retried. A recovered retry is logged without creating a Home Assistant notification; notifications are sent only after the retry budget is exhausted.
 
-### Grid outage history
+### Optional grid state
 
-The add-on uses the existing HA API connection to find one complete `grid_l1_voltage`, `grid_l2_voltage`, `grid_l3_voltage` sensor group with the same prefix. The prefix can vary or be absent. No new HA helpers, permissions, or tokens. Leave `gridVoltageSensors` empty for discovery. If several groups match or your sensors use different names, set the list to the three utility-side voltage sensor IDs. An incomplete or ambiguous group does not stop energy sync.
+Create one template binary sensor with an entity ID matching `binary_sensor.*_grid_availability`. Replace the three phase entity IDs below and the `inverter` prefix if needed. If Home Assistant assigned a different entity ID, rename it so it ends with `_grid_availability`. Keep the sensor in [Recorder](https://www.home-assistant.io/integrations/recorder/), then restart the add-on. No add-on settings need to change. If the entity lookup fails, the add-on retries on the next ingest shot. A successful lookup with zero or multiple matches leaves tracking off until restart; multiple matches log a warning.
 
-A recorded `0 V` on any phase counts as grid unavailable. A positive reading is present; all three must be present to count the grid as up. Unknown, unavailable, and missing states do not imply an outage. Overlapping phase losses count once. Durations use HA-local dates and elapsed seconds across midnight and daylight-saving changes.
+```yaml
+template:
+  - binary_sensor:
+      - name: Inverter grid availability
+        unique_id: inverter_grid_availability
+        default_entity_id: binary_sensor.inverter_grid_availability
+        availability: >-
+          {% set phases = [states('sensor.inverter_grid_l1_voltage'),
+                           states('sensor.inverter_grid_l2_voltage'),
+                           states('sensor.inverter_grid_l3_voltage')] %}
+          {% set volts = phases | select('is_number') | map('float') | list %}
+          {{ 0 in volts or (volts | select('gt', 0) | list | count == 3) }}
+        state: >-
+          {% set phases = [states('sensor.inverter_grid_l1_voltage'),
+                           states('sensor.inverter_grid_l2_voltage'),
+                           states('sensor.inverter_grid_l3_voltage')] %}
+          {{ phases | select('is_number') | map('float') | select('gt', 0) | list | count == 3 }}
+```
 
-The background worker backfills retained detailed phase history in bounded day windows, newest first. It also syncs roughly every 20 minutes, with a one-minute lag. Each sync re-reads the preceding hour to catch late Recorder commits, even across midnight. It replaces overlapping totals instead of adding them twice. Settled totals and already recorded parts of the replay window survive Recorder purges; cached readings are not extended into unobserved time. The worker resumes from `/data/solaroid-grid-history.json` after a restart and only advances past observed totals after the batch is acknowledged. Recorder or backend failures do not prevent energy ingestion. Raw voltage readings and event timestamps are not sent to Supabase.
+Any known `0 V` phase means the grid is off. All three phases must have voltage to report on. Other combinations are unavailable. Tracking starts at the sensor's first recorded state. A sample only counts as an outage start when Recorder shows `on` immediately followed by `off`. Unavailable time counts toward neither state. Up to 10 minutes of explicit unavailability between two `off` states stays one incomplete outage. Longer or unrecorded gaps are not joined. The chart splits measured hours at Kyiv midnight; the outage list retains the full event, including when it crosses the selected range. The count only includes confirmed starts inside the range.
 
-Days with no known time have no stored row. For a closed 24-hour day, 6 hours of outage and 22 observed hours mean 16 hours up and 2 hours unknown. Purged history and explicit unavailability cannot be recovered from hourly HA statistics. An HA or Recorder interruption that leaves no state change in the archive cannot be distinguished from a held reading.
+The [history API](https://contributors.home-assistant.io/core/internals/rest-api/#get-apihistoryperiodtimestamp) rereads yesterday and today until one minute before the shot. Startup and missed syncs reread retained history. Data already purged by Recorder cannot be recovered unless it had been sent to Supabase. There is no local queue. A gap can only be identified from the data Recorder makes available; a shutdown that leaves no state change in history cannot be reconstructed.
 
-Apply the `plant_grid_days` migration and deploy the updated `ingest` function before rolling out the add-on. Grid totals are stored only; no dashboard UI or public read endpoint yet.
-
-### Utility meter and notifications
+Grid history is part of the same telemetry POST as `today` and `thisMonth`. A Recorder failure skips the optional `gridHistory` field; an Edge validation or write failure returns `gridStored: false` without failing energy ingestion. The `plant_grid_history` table stores UTC spans by Kyiv calendar date and atomically replaces only the reread window. Retried and older snapshots do not overwrite newer data. Previous `plant_grid_days` totals are not migrated. Full own-plant reads return `gridDays`; comparison and granularity reads do not.
 
 During the first three days of a month, the addon expects the previous month's completed utility reading. Complete active automated readings dated within the final three calendar days count as month-end readings. If they are not published yet, the addon preserves the last complete payload and retries on the normal utility-meter interval without creating a fetch-failure notification.
 

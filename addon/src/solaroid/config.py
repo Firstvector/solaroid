@@ -46,7 +46,6 @@ class SolaroidConfig:
     payload: dict[str, Any]
     dtek: DtekConfig
     notifications: NotificationsConfig
-    gridVoltageSensors: tuple[str, ...] = ()
 
     @cached_property
     def url(self) -> str:
@@ -56,6 +55,8 @@ class SolaroidConfig:
 def load_config(path: Path = CONFIG_PATH) -> SolaroidConfig:
     with path.open(encoding="utf-8") as file:
         data = json_load(file)
+
+    data.pop("gridVoltageSensors", None)
 
     currency = data.setdefault("payload", {}).setdefault("today", {}).setdefault("currency", {})
     currency.setdefault("uahUsd", 0)
@@ -81,6 +82,5 @@ def load_config(path: Path = CONFIG_PATH) -> SolaroidConfig:
 
     data.setdefault("notifications", {"mobileServices": ("notify.notify_admins",)})
     data["notifications"] = NotificationsConfig(**data["notifications"])
-    data["gridVoltageSensors"] = tuple(data.get("gridVoltageSensors") or ())
 
     return SolaroidConfig(**data)

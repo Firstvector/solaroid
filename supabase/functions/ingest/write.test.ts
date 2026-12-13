@@ -1,7 +1,8 @@
-import { deepStrictEqual, equal, rejects } from 'node:assert/strict'
+import { deepStrictEqual } from 'node:assert/strict'
 import type { SupabaseClient } from './client.ts'
-import { ForbiddenError } from './errors.ts'
-import { GridHistoryInput, Input } from './schema.ts'
+import { GridHistory } from './grid.ts'
+import { Input } from './schema.ts'
+import { dateUtil } from './utils/date.ts'
 import { getRows, write } from './write.ts'
 
 const token: Solaroid.Supabase.Access.Token = {
@@ -11,8 +12,7 @@ const token: Solaroid.Supabase.Access.Token = {
   reads: {},
 }
 
-Deno.test('missing green tariff writes complete zero-valued tariff row', () => {
-  const input = Input.parse({
+const energyPayload = {
     today: {
       production: 1,
       export: 2,
@@ -30,9 +30,10 @@ Deno.test('missing green tariff writes complete zero-valued tariff row', () => {
         import: { day: 4.32, night: 2.16 },
       },
     },
-  })
+} as const
 
-  const rows = getRows(input, token, { uahUsd: 42.5, uahEur: 48.5 })
+Deno.test('missing green tariff writes complete zero-valued tariff row', () => {
+  const rows = getRows(Input.parse(energyPayload), token, { uahUsd: 42.5, uahEur: 48.5 })
 
   deepStrictEqual(
     {
@@ -48,66 +49,62 @@ Deno.test('missing green tariff writes complete zero-valued tariff row', () => {
   )
 })
 
-const gridDay = { date: '2026-12-10', outageSeconds: 21_600, observedSeconds: 79_200 }
+const span = { from: '2026-12-12T21:59:59.999999Z', until: '2026-12-12T22:00:00Z', state: 'off' }
+const day = { date: '2026-12-12', from: span.from, until: span.until, spans: [span], missingPredecessor: true }
+const snapshot = { recordedAt: '2026-12-12T22:01:00Z', days: [day] }
 
-function gridRequest(body: unknown) {
-  return new Request('https://example.test/ingest?plant=other-plant', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+Deno.test('grid validation preserves UTC precision and allows the exclusive Kyiv midnight boundary', () => {
+  const parsed = GridHistory.parse(snapshot)
+  deepStrictEqual(parsed.days[0].spans, [{ ...span, until: '2026-12-12T22:00:00.000000Z' }])
+  deepStrictEqual(parsed.days[0].missingPredecessor, true)
+  for (const invalid of [
+    { ...snapshot, days: [day, day] },
+    { ...snapshot, days: [{ ...day, date: '2026-12-13' }] },
+    { ...snapshot, days: [{ ...day, from: '2026-12-12T21:00:00Z' }] },
+    { ...snapshot, days: [{ ...day, spans: [{ ...span, state: 'unavailable', confirmedStart: true }] }] },
+    { ...snapshot, days: [{ ...day, from: '2026-12-12T21:59Z' }] },
+    { ...snapshot, recordedAt: '2026-12-12T21:59:00Z' },
+  ]) {
+    deepStrictEqual(GridHistory.safeParse(invalid).success, false)
+  }
+})
+
+Deno.test('only the first unconfirmed off boundary can be missing its predecessor', () => {
+  const next = { from: day.until, until: '2026-12-12T22:00:30Z', state: 'off' }
+  for (const days of [
+    [{ ...day, spans: [{ ...span, state: 'on' }] }],
+    [{ ...day, spans: [{ ...span, confirmedStart: true }] }],
+    [{ ...day, missingPredecessor: undefined }, { ...day, date: '2026-12-13', ...next, spans: [next] }],
+  ]) {
+    deepStrictEqual(GridHistory.safeParse({ ...snapshot, days }).success, false)
+  }
+})
+
+for (const variant of ['success', 'db-error', 'invalid', 'absent'] as const) {
+  Deno.test(`grid ${variant} does not change energy writes`, async () => {
+    const writes: string[] = []
+    const gridWrites: unknown[] = []
+    const client = {
+      getLatestCurrencyRates: () => Promise.resolve({
+        date: dateUtil.format.ymd(), updated_at: new Date().toISOString(), uah_usd_rate: 42, uah_eur_rate: 49,
+      }),
+      getLatestDamPriceUpdatedAt: () => Promise.resolve(new Date().toISOString()),
+      upsertPlantRow: (table: string) => { writes.push(table) },
+      upsertGridHistory: (plantId: string, value: unknown) => {
+        gridWrites.push([plantId, value])
+        if (variant === 'db-error') throw new Error('Grid RPC failed')
+      },
+    } as unknown as SupabaseClient
+    const result = await write(new Request('https://example.test/ingest', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...energyPayload,
+        ...(variant === 'absent' ? {} : { gridHistory: variant === 'invalid' ? { days: [] } : snapshot }),
+      }),
+    }), token, client)
+    deepStrictEqual(writes, ['days', 'months', 'month_tariffs'])
+    const attempted = variant === 'success' || variant === 'db-error'
+    deepStrictEqual(gridWrites, attempted ? [[token.plant_id, GridHistory.parse(snapshot)]] : [])
+    deepStrictEqual(result, { date: dateUtil.format.ymd(), ...(variant === 'absent' ? {} : { gridStored: variant === 'success' }) })
   })
 }
-
-Deno.test('grid-only writes use the token plant and do not call telemetry services', async () => {
-  const batches: (readonly Solaroid.Supabase.Grid.Day[])[] = []
-  const client = {
-    upsertGridDays: (rows: readonly Solaroid.Supabase.Grid.Day[]) => {
-      batches.push(rows)
-      return Promise.resolve()
-    },
-  } as unknown as SupabaseClient
-  const body = { gridDays: [gridDay, { date: '2026-12-09', outageSeconds: 0, observedSeconds: 86_400 }] }
-
-  deepStrictEqual(await write(gridRequest(body), token, client), { gridDaysStored: 2 })
-  deepStrictEqual(await write(gridRequest(body), token, client), { gridDaysStored: 2 })
-  deepStrictEqual(batches[0], [
-    { plant_id: 'plant', date: '2026-12-10', outage_seconds: 21_600, observed_seconds: 79_200 },
-    { plant_id: 'plant', date: '2026-12-09', outage_seconds: 0, observed_seconds: 86_400 },
-  ])
-  deepStrictEqual(batches[1], batches[0])
-})
-
-Deno.test('grid-only writes are forbidden to auth tokens', async () => {
-  await rejects(write(gridRequest({ gridDays: [gridDay] }), { ...token, kind: 'auth' }, {} as SupabaseClient), ForbiddenError)
-})
-
-Deno.test('grid batch validation rejects invalid days and duplicate dates before writing', async () => {
-  const valid = { gridDays: [{ date: '2026-10-25', outageSeconds: 90_000, observedSeconds: 90_000 }] }
-  equal(GridHistoryInput.safeParse(valid).success, true)
-
-  let writes = 0
-  const client = {
-    upsertGridDays: () => {
-      writes++
-      return Promise.resolve()
-    },
-  } as unknown as SupabaseClient
-
-  for (const body of [
-    { gridDays: [gridDay, { ...gridDay, date: '2026-02-30' }] },
-    { gridDays: [{ ...gridDay, date: '0000-01-01' }] },
-    { gridDays: [gridDay, gridDay] },
-    { gridDays: [{ ...gridDay, observedSeconds: 100_000 }] },
-    { gridDays: [{ ...gridDay, observedSeconds: 1 }] },
-    { gridDays: [{ ...gridDay, outageSeconds: -1 }] },
-    { gridDays: [{ ...gridDay, outageSeconds: 0.25 }] },
-    { gridDays: [{ ...gridDay, outageSeconds: 0, observedSeconds: 0 }] },
-    { gridDays: [{ ...gridDay, plant_id: 'other-plant' }] },
-    { gridDays: [gridDay], plant_id: 'other-plant' },
-    { gridDays: [] },
-  ]) {
-    await rejects(write(gridRequest(body), token, client), { name: 'ZodError' })
-  }
-
-  equal(writes, 0)
-})

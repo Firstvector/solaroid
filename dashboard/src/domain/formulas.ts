@@ -7,6 +7,8 @@ import type {
   GreenTariffReconciliationValue,
   GreenTariffReport,
   GreenTariffReceiptReconciliation,
+  GridHistoryDay,
+  GridHistorySpan,
   MonthTariffScenario,
   MonthRow,
   PlantSpending,
@@ -18,6 +20,117 @@ import { rowRoiMoney, type Currency } from './money'
 
 export const PERCENT_DIVISOR = 100
 export const ELECTRIC_HEATING_REGULAR_PRICE_MULTIPLIER = 4.32 / 2.64
+
+export interface GridTotals {
+  readonly onMs: number
+  readonly offMs: number
+  readonly outageCount: number
+}
+
+export interface GridPeriod {
+  readonly key: string
+  readonly totals?: GridTotals
+}
+
+function addGridTotals(a: GridTotals, b: GridTotals): GridTotals {
+  return { onMs: a.onMs + b.onMs, offMs: a.offMs + b.offMs, outageCount: a.outageCount + b.outageCount }
+}
+
+export function gridPeriodTotals(days: readonly GridHistoryDay[], keys: readonly string[], monthly: boolean) {
+  const byPeriod = new Map<string, GridTotals>()
+  const empty: GridTotals = { onMs: 0, offMs: 0, outageCount: 0 }
+  let total: GridTotals | undefined
+  for (const day of days) {
+    const key = monthly ? day.date.slice(0, 7) : day.date
+    if (!keys.length || key < keys[0] || key > keys[keys.length - 1]) continue
+    let onMs = 0
+    let offMs = 0
+    let outageCount = 0
+    for (const span of day.spans) {
+      const duration = gridTime(span.until) - gridTime(span.from)
+      if (span.state === 'on') onMs += duration
+      if (span.state === 'off') {
+        offMs += duration
+        if (span.confirmedStart) outageCount++
+      }
+    }
+    if (onMs === 0 && offMs === 0) continue
+    const value = { onMs, offMs, outageCount }
+    byPeriod.set(key, addGridTotals(byPeriod.get(key) ?? empty, value))
+    total = addGridTotals(total ?? empty, value)
+  }
+  const periods: readonly GridPeriod[] = keys.map((key) => ({ key, totals: byPeriod.get(key) }))
+  return { periods, total }
+}
+
+interface ObservedGridSpan {
+  readonly state: GridHistorySpan['state']
+  readonly from: number
+  readonly until: number
+  readonly firstDate: string
+  readonly lastDate: string
+  readonly confirmedStart?: true
+}
+
+export interface GridOutage {
+  readonly from: number
+  readonly until: number
+  readonly firstDate: string
+  readonly lastDate: string
+  readonly observedMs: number
+  readonly confirmedStart: boolean
+  readonly end: 'confirmed' | 'unknown' | 'ongoing'
+  readonly partial: boolean
+}
+
+function gridTime(value: string) {
+  // Date.parse retains milliseconds; keep Recorder's remaining precision for durations and joins.
+  return Date.parse(value) + Number(`0.${value.match(/\.\d{3}(\d+)/)?.[1] ?? '0'}`)
+}
+
+export function gridOutages(days: readonly GridHistoryDay[]): readonly GridOutage[] {
+  const spans: ObservedGridSpan[] = []
+  for (const day of days) {
+    for (const span of day.spans) {
+      const from = gridTime(span.from)
+      const until = gridTime(span.until)
+      const last = spans.at(-1)
+      if (last?.until === from && last.state === span.state && !span.confirmedStart) {
+        spans[spans.length - 1] = { ...last, until, lastDate: day.date }
+      } else {
+        spans.push({ ...span, from, until, firstDate: day.date, lastDate: day.date })
+      }
+    }
+  }
+
+  const outages: GridOutage[] = []
+  const lastObserved = days.at(-1)?.observedUntil
+  for (let index = 0; index < spans.length; index++) {
+    const start = spans[index]
+    if (start.state !== 'off') continue
+    let last = start
+    let observedMs = start.until - start.from
+    // Merge only explicit, short unavailable windows bounded by off on both sides.
+    while (true) {
+      const gap = spans[index + 1]
+      const next = spans[index + 2]
+      if (gap?.state !== 'unavailable' || next?.state !== 'off' || next.confirmedStart
+        || gap.from !== last.until || gap.until !== next.from || gap.until - gap.from > 600_000) break
+      observedMs += next.until - next.from
+      last = next
+      index += 2
+    }
+    const next = spans[index + 1]
+    const end = next?.state === 'on' && next.from === last.until ? 'confirmed'
+      : !next && lastObserved && last.until === gridTime(lastObserved) ? 'ongoing' : 'unknown'
+    outages.push({
+      from: start.from, until: last.until, firstDate: start.firstDate, lastDate: last.lastDate,
+      observedMs, confirmedStart: start.confirmedStart === true, end,
+      partial: start !== last || !start.confirmedStart || end === 'unknown',
+    })
+  }
+  return outages
+}
 
 export interface TotalInvestmentMoneyInput {
   readonly spendings: readonly PlantSpending[]

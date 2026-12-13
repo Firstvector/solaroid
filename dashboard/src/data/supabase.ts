@@ -1,6 +1,6 @@
 import { API_URL } from '../config'
 import { balance, consumedPrice, consumedTotal, electricHeatingSeasonThreshold, importTotal, payment, savings } from '../domain/formulas'
-import type { EnergySnapshot, ExportTax, GreenTariffReport, LoadedData, MonthReceipt, MonthRow, PlantComparison, PlantSpending, PlantSpendingType, ProductionProjection, ProjectionIssue, PvField, Tariff, UtilityMeterRecordDates } from '../domain/types'
+import type { EnergySnapshot, ExportTax, GreenTariffReport, GridHistoryDay, LoadedData, MonthReceipt, MonthRow, PlantComparison, PlantSpending, PlantSpendingType, ProductionProjection, ProjectionIssue, PvField, Tariff, UtilityMeterRecordDates } from '../domain/types'
 
 interface PlantRecord {
   readonly id: string
@@ -83,6 +83,7 @@ interface ApiResponse {
   readonly projection?: ProductionProjectionRecord | null
   readonly projectionIssue?: ProjectionIssue
   readonly spendings?: readonly PlantSpendingRecord[]
+  readonly gridDays?: readonly GridHistoryDay[]
 }
 
 interface ProductionProjectionRecord {
@@ -133,7 +134,7 @@ export async function getMonthDocumentUrl(path: string): Promise<string> {
 export async function loadDashboardData(): Promise<LoadedData> {
   assertConfig()
 
-  const { plant, months, days, tariffs, reads, projection, projectionIssue, spendings } = await fetchDashboardData()
+  const { plant, months, days, tariffs, reads, projection, projectionIssue, spendings, gridDays } = await fetchDashboardData()
   const readablePlantScopes = normalizeReadablePlantScopes(reads)
   const loaded = toLoadedPlant({ plant, months, days, tariffs, projection, projectionIssue })
 
@@ -143,6 +144,7 @@ export async function loadDashboardData(): Promise<LoadedData> {
     readablePlantScopes,
     scopes: currentPlantScopes(readablePlantScopes, plant.id),
     spendings: spendings.map(toPlantSpending),
+    gridDays,
   }
 }
 
@@ -270,6 +272,7 @@ async function fetchDashboardData(
     projection: data.projection ?? null,
     projectionIssue: data.projectionIssue,
     spendings: Array.isArray(data.spendings) ? data.spendings : [],
+    gridDays: Array.isArray(data.gridDays) ? data.gridDays : undefined,
   }
 }
 

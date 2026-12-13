@@ -1,12 +1,11 @@
 import logging
 import time
-from datetime import datetime, time as datetime_time, timedelta
-from threading import Thread
+from datetime import datetime, time as datetime_time, timedelta, UTC
 from typing import Any, Callable
 
 from .config import load_config, SolaroidConfig
 from .dashboard import get_dashboard_port, start_dashboard_server
-from .grid import sync_grid_history
+from .grid import discover_grid_sensor, GridHistory
 from .ha import call_service, get_entity_state, get_instance_name, HomeAssistantError, CallService
 from .solaroid import build_payload, post_payload
 from .utility import Dtek, UtilityMeterFetchError, UtilityMeterStaleError, UtilityMeter
@@ -128,6 +127,7 @@ def run_once(
     service_call: CallService = call_service,
     *,
     instance_name: str,
+    grid: GridHistory | None = None,
 ) -> None:
     utility = None
 
@@ -142,7 +142,11 @@ def run_once(
         utility_meter_notify_failure(error, config, instance_name, service_call)
 
     payload = build_payload(config.payload, read_state, utility)
-    result = post(config.url, config.token, payload)
+    recorded_at = datetime.now(UTC)
+    grid_history = grid.snapshot(recorded_at) if grid else None
+    result = post(config.url, config.token, {**payload, "gridHistory": grid_history} if grid_history else payload)
+    if grid:
+        grid.last_stored_at = recorded_at if grid_history and result.get("gridStored") is True else None
     logging.info("Posted payload: %s (%s)", result, payload)
 
 
@@ -162,11 +166,14 @@ def run_with_ingest_failure_notification(
     service_call: CallService = call_service,
     *,
     instance_name: str,
+    grid: GridHistory | None = None,
 ) -> bool:
     try:
-        run_once(um, config, read_state, post, service_call, instance_name=instance_name)
+        run_once(um, config, read_state, post, service_call, instance_name=instance_name, grid=grid)
         return True
     except Exception as error:
+        if grid:
+            grid.last_stored_at = None
         logging.exception("Sync failed")
         notify_ingest_failure(error, config, instance_name, service_call)
         return False
@@ -175,7 +182,6 @@ def run_with_ingest_failure_notification(
 def main() -> None:
     config = load_config()
     start_dashboard_server(config, port=get_dashboard_port())
-    Thread(target=sync_grid_history, args=(config, INGEST_INTERVAL_SECONDS), name="grid-history", daemon=True).start()
     um = Dtek(config.dtek)
     slot = datetime.now()
 
@@ -186,11 +192,22 @@ def main() -> None:
         instance_name = DEFAULT_INSTANCE_NAME
 
     logging.info("Home Assistant instance: %s", instance_name)
+    grid: GridHistory | None = None
+    grid_discovery_pending = True
 
     while True:
+        if grid_discovery_pending:
+            try:
+                grid_sensor = discover_grid_sensor()
+            except HomeAssistantError:
+                logging.warning("Grid sensor lookup failed; retrying on the next ingest shot")
+            else:
+                grid = GridHistory(grid_sensor) if grid_sensor else None
+                grid_discovery_pending = False
+
         shot_at = datetime.now()
         logging.info("Ingest shot at %s (drift %.3fs)", shot_at.strftime(DATETIME_FORMAT), (shot_at - slot).total_seconds())
-        run_with_ingest_failure_notification(um, config, instance_name=instance_name)
+        run_with_ingest_failure_notification(um, config, instance_name=instance_name, grid=grid)
 
         slot = next_ingest_slot(datetime.now())
         logging.info("Next ingest shot planned at %s", slot.strftime(DATETIME_FORMAT))

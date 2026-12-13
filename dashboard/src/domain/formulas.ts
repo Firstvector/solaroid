@@ -7,6 +7,11 @@ import type {
   GreenTariffReconciliationValue,
   GreenTariffReport,
   GreenTariffReceiptReconciliation,
+  GridDay,
+  GridDuration,
+  GridHistorySeries,
+  GridOutage,
+  GridPeriod,
   MonthTariffScenario,
   MonthRow,
   PlantSpending,
@@ -18,6 +23,63 @@ import { rowRoiMoney, type Currency } from './money'
 
 export const PERCENT_DIVISOR = 100
 export const ELECTRIC_HEATING_REGULAR_PRICE_MULTIPLIER = 4.32 / 2.64
+
+function addGridDay(total: GridDuration | undefined, day: GridDay): GridDuration {
+  const outageSeconds = (total?.outageSeconds ?? 0) + day.outageSeconds
+  const observedSeconds = (total?.observedSeconds ?? 0) + day.observedSeconds
+  return { outageSeconds, observedSeconds, availableSeconds: observedSeconds - outageSeconds }
+}
+
+export function gridHistorySeries(
+  days: readonly GridDay[],
+  period: 'monthly' | 'daily',
+  range?: readonly [string, string],
+  telemetryBounds?: readonly [string, string],
+): GridHistorySeries {
+  const keyLength = period === 'monthly' ? 7 : 10
+  const bounds = range ?? telemetryBounds
+  let [from, to] = (bounds ?? ['', '']).map((key) => key.slice(0, keyLength))
+  if (from > to) [from, to] = [to, from]
+
+  const byPeriod = new Map<string, GridDuration>()
+  let total: GridDuration | undefined
+  for (const day of days) {
+    const key = day.date.slice(0, keyLength)
+    if (range && (key < from || key > to)) continue
+    if (!range) {
+      if (!from || key < from) from = key
+      if (!to || key > to) to = key
+    }
+    byPeriod.set(key, addGridDay(byPeriod.get(key), day))
+    total = addGridDay(total, day)
+  }
+
+  if (!from || !to) return { periods: [], total }
+
+  const periods: GridPeriod[] = []
+  const start = from.length === 7 ? `${from}-01` : from
+  const cursor = new Date(`${start}T00:00:00Z`)
+  if (!Number.isFinite(cursor.getTime())) return { periods, total }
+  for (;;) {
+    const key = cursor.toISOString().slice(0, keyLength)
+    if (key > to) break
+    periods.push({ key, duration: byPeriod.get(key) })
+    if (key === to) break
+    if (period === 'monthly') cursor.setUTCMonth(cursor.getUTCMonth() + 1)
+    else cursor.setUTCDate(cursor.getUTCDate() + 1)
+  }
+  return { periods, total }
+}
+
+export function gridOutagesInRange(outages: readonly GridOutage[], from: string, to: string) {
+  return outages.filter((outage) => (
+    outage.firstDate.slice(0, to.length) <= to && outage.lastDate.slice(0, from.length) >= from
+  ))
+}
+
+export function gridOutageSeconds(outage: GridOutage) {
+  return (Date.parse(outage.observedUntil) - Date.parse(outage.startedAt)) / 1000
+}
 
 export interface TotalInvestmentMoneyInput {
   readonly spendings: readonly PlantSpending[]

@@ -4,55 +4,30 @@ import time
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time as datetime_time, timedelta
 from hashlib import sha256
+from itertools import groupby
 from math import isfinite
-from pathlib import Path
-from typing import Any, Callable, TypedDict
+from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+import requests
+
 from .config import SolaroidConfig
+from .grid_store import GRID_STORE_PATH, GridBindingChanged, GridInterval, GridSnapshot, GridState, GridStore, GridWindow
 from .ha import HistoryState, get_entity_ids, get_state_history, get_time_zone
 from .solaroid import post_payload
 
 
-STATE_PATH = Path("/data/solaroid-grid-history.json")
 HISTORY_LAG = timedelta(minutes=1)
 HISTORY_REPLAY_WINDOW = timedelta(hours=1)
 BACKFILL_BATCH_DAYS = 7
 BACKFILL_PAUSE_SECONDS = 2
 ONE_DAY = timedelta(days=1)
-ONE_MICROSECOND = timedelta(microseconds=1)
-
-
-class GridDay(TypedDict):
-    date: str
-    outageSeconds: int
-    observedSeconds: int
-
-
-@dataclass(frozen=True)
-class GridDuration:
-    outage_us: int = 0
-    observed_us: int = 0
-
-    def __add__(self, other: "GridDuration") -> "GridDuration":
-        return GridDuration(self.outage_us + other.outage_us, self.observed_us + other.observed_us)
-
-    def row(self, day: date) -> GridDay | None:
-        observed = self.observed_us // 1_000_000
-        if observed == 0:
-            return None
-        return {
-            "date": day.isoformat(),
-            "outageSeconds": self.outage_us // 1_000_000,
-            "observedSeconds": observed,
-        }
 
 
 @dataclass(frozen=True)
 class Checkpoint:
     through: datetime
     settled_through: datetime
-    settled_totals: GridDuration
     backfill_before: date | None
     recent: dict[str, list[HistoryState]]
 
@@ -127,73 +102,134 @@ def trim_history(history: dict[str, list[HistoryState]], start: datetime) -> dic
     return result
 
 
-def grid_duration(
-    entities: tuple[str, ...], history: dict[str, list[HistoryState]], start: datetime, end: datetime,
-) -> GridDuration:
+def grid_intervals(
+    entities: tuple[str, ...], history: dict[str, list[HistoryState]], start: datetime, end: datetime, zone: ZoneInfo,
+) -> tuple[GridInterval, ...]:
     phases: dict[str, bool | None] = dict.fromkeys(entities)
     events = sorted(
         ((sample.at, entity, sample.state) for entity in entities for sample in history.get(entity, ())),
         key=lambda event: event[0],
     )
-    start = start.astimezone(UTC)
-    end = end.astimezone(UTC)
-    cursor = start
-    outage_us = observed_us = 0
+    intervals: list[GridInterval] = []
+    current: GridState | None = None
+    begin = start
+    starts_at_transition = False
 
-    def account_until(until: datetime) -> None:
-        nonlocal cursor, outage_us, observed_us
-        if until <= cursor:
-            return
-        elapsed = (until - cursor) // ONE_MICROSECOND
-        if False in phases.values():
-            outage_us += elapsed
-            observed_us += elapsed
-        elif all(phases.values()):
-            observed_us += elapsed
-        cursor = until
-
-    for at, entity, state in events:
+    for at, group in groupby(events, key=lambda event: event[0]):
         if at >= end:
             break
-        account_until(at)
-        phases[entity] = phase_present(state)
-    account_until(end)
-    return GridDuration(outage_us, observed_us)
+        for _, entity, state in group:
+            phases[entity] = phase_present(state)
+        following = "down" if False in phases.values() else "up" if all(phases.values()) else None
+        if following == current:
+            continue
+        if current is not None and begin < at:
+            intervals.append(GridInterval(
+                begin, at, current, starts_at_transition, "transition" if following else "gap", zone.key,
+            ))
+        starts_at_transition = at >= start and current is not None
+        begin, current = max(at, start), following
+
+    if current is not None and begin < end:
+        intervals.append(GridInterval(begin, end, current, starts_at_transition, "open", zone.key))
+    return tuple(intervals)
+
+
+def grid_scope(config: SolaroidConfig, plant_id: str | None = None) -> str:
+    parts = [config.url, config.token] if plant_id is None else [config.url, "plant", plant_id]
+    return sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def _get_grid_metadata(config: SolaroidConfig, query: str) -> dict[str, Any]:
+    try:
+        response = requests.get(
+            config.url,
+            params={query: "1"},
+            headers={"Authorization": f"Bearer {config.token}"},
+            timeout=15,
+            allow_redirects=False,
+        )
+        response.raise_for_status()
+        result = response.json()
+    except (requests.RequestException, ValueError) as error:
+        raise RuntimeError("Grid metadata lookup failed") from error
+
+    if response.status_code != 200 or not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError("Invalid grid metadata response")
+    return result
+
+
+def get_grid_plant(config: SolaroidConfig) -> str:
+    plant_id = _get_grid_metadata(config, "gridTarget").get("plantId")
+    if not isinstance(plant_id, str) or not plant_id:
+        raise RuntimeError("Grid target lookup did not identify an ingest plant")
+    return plant_id
+
+
+def get_grid_snapshot(config: SolaroidConfig, plant_id: str) -> GridSnapshot:
+    result = _get_grid_metadata(config, "gridJournal")
+    if result.get("plantId") != plant_id:
+        raise RuntimeError("Grid journal is not for the verified ingest plant")
+    try:
+        journal = result["gridJournal"]
+        revision, rows = journal["revision"], journal["intervals"]
+        if type(revision) is not int or not 0 <= revision < 2**53 or not isinstance(rows, list):
+            raise ValueError()
+        intervals = tuple(
+            GridInterval(
+                utc_timestamp(row["startedAt"]), utc_timestamp(row["observedUntil"]),
+                row["state"], row["startsAtTransition"], row["endKind"], row["timeZone"],
+            )
+            for row in rows
+        )
+        if any(
+            interval.started_at >= interval.observed_until
+            or interval.state not in ("up", "down")
+            or type(interval.starts_at_transition) is not bool
+            or interval.end_kind not in ("transition", "gap", "open")
+            or not isinstance(interval.time_zone, str)
+            or not interval.time_zone
+            for interval in intervals
+        ) or any(left.observed_until > right.started_at for left, right in zip(intervals, intervals[1:])):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("Invalid grid journal snapshot") from error
+    return GridSnapshot(revision, intervals)
+
+
+def connect_grid_journal(config: SolaroidConfig, credential: GridStore) -> tuple[str, GridStore]:
+    plant_id = get_grid_plant(config)
+    scope = grid_scope(config, plant_id)
+    snapshot = None if credential.has_plant_journal(scope) else get_grid_snapshot(config, plant_id)
+    return plant_id, credential.bind_plant(scope, snapshot)
 
 
 class GridHistorySync:
     def __init__(
         self,
-        config: SolaroidConfig,
+        store: GridStore,
         zone: ZoneInfo,
         until: datetime,
         *,
         entities: tuple[str, ...],
-        path: Path = STATE_PATH,
         read_history: Callable[[tuple[str, ...], datetime, datetime], dict[str, list[HistoryState]]] = get_state_history,
-        post: Callable[[str, str, dict[str, Any]], dict[str, Any]] = post_payload,
     ) -> None:
-        self._config = config
         self._zone = zone
         self._entities = entities
-        self._path = path
         self._read_history = read_history
-        self._post = post
-        self._scope = sha256(json.dumps([config.url, config.token, self._entities, zone.key]).encode()).hexdigest()
+        self.store = store
         first_day = (until - HISTORY_REPLAY_WINDOW).astimezone(zone).date()
         start = midnight(first_day, zone)
-        self._checkpoint = self._load() or Checkpoint(start, start, GridDuration(), first_day, {})
+        self._checkpoint = self._load() or Checkpoint(start, start, first_day, {})
 
     def _load(self) -> Checkpoint | None:
         try:
-            state = json.loads(self._path.read_text(encoding="utf-8"))
-            if state["scope"] != self._scope:
+            state = self.store.load_checkpoint()
+            if state is None:
                 return None
             through = utc_timestamp(state["through"])
-            settled_through = utc_timestamp(state.get("settled_through", state["through"]))
-            outage = state["outage_us"]
-            observed = state["observed_us"]
-            if settled_through > through or type(outage) is not int or type(observed) is not int or not 0 <= outage <= observed:
+            settled_through = utc_timestamp(state["settled_through"])
+            if settled_through > through:
                 raise ValueError("Invalid grid history checkpoint")
             before = date.fromisoformat(state["backfill_before"]) if state["backfill_before"] is not None else None
             saved_history = state.get("recent", {})
@@ -203,53 +239,31 @@ class GridHistorySync:
                 entity: [HistoryState(utc_timestamp(at), value) for at, value in samples]
                 for entity, samples in saved_history.items()
             }
-            return Checkpoint(through, settled_through, GridDuration(outage, observed), before, recent)
-        except FileNotFoundError:
-            return None
+            if state.get("entities") != list(self._entities) or state.get("time_zone") != self._zone.key:
+                return Checkpoint(through, through, before, {})
+            return Checkpoint(through, settled_through, before, recent)
         except (KeyError, TypeError, ValueError):
             logging.warning("Invalid grid history checkpoint; reading retained history again")
             return None
 
-    def _commit(self, checkpoint: Checkpoint, rows: list[GridDay]) -> None:
-        if rows:
-            result = self._post(self._config.url, self._config.token, {"gridDays": rows})
-            if result.get("ok") is not True or result.get("gridDaysStored") != len(rows):
-                raise RuntimeError("Grid history batch was not acknowledged")
-
-        state = {
-            "scope": self._scope,
+    def _commit(
+        self, checkpoint: Checkpoint, window: GridWindow | None = None, *, preserve_known: bool = False,
+    ) -> None:
+        self.store.save({
+            "entities": list(self._entities),
+            "time_zone": self._zone.key,
             "through": checkpoint.through.isoformat(),
             "settled_through": checkpoint.settled_through.isoformat(),
-            "outage_us": checkpoint.settled_totals.outage_us,
-            "observed_us": checkpoint.settled_totals.observed_us,
             "backfill_before": checkpoint.backfill_before.isoformat() if checkpoint.backfill_before else None,
             "recent": {
                 entity: [[sample.at.isoformat(), sample.state] for sample in samples]
                 for entity, samples in checkpoint.recent.items()
             },
-        }
-        temporary = self._path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(state), encoding="utf-8")
-        temporary.replace(self._path)
+        }, checkpoint.through, window, preserve_known=preserve_known)
         self._checkpoint = checkpoint
 
-    def _daily_rows(
-        self, checkpoint: Checkpoint, history: dict[str, list[HistoryState]], end: datetime,
-    ) -> dict[date, GridDay]:
-        rows = {}
-        start = checkpoint.settled_through
-        prefix = checkpoint.settled_totals
-        while start < end or prefix.observed_us:
-            day = start.astimezone(self._zone).date()
-            boundary = min(end, midnight(day + ONE_DAY, self._zone))
-            totals = prefix + grid_duration(self._entities, history, start, boundary)
-            if row := totals.row(day):
-                rows[day] = row
-            start, prefix = boundary, GridDuration()
-        return rows
-
     def sync_latest(self, until: datetime) -> bool:
-        """Advance by at most one local day and reconcile recently published totals."""
+        """Save one window locally, including replay of recent Recorder changes."""
         checkpoint = self._checkpoint
         if checkpoint.through >= until:
             return False
@@ -259,23 +273,15 @@ class GridHistorySync:
         start = checkpoint.settled_through
         fresh = self._read_history(self._entities, start, end)
         history = reconcile_history(checkpoint.recent, fresh, checkpoint.through)
-        previous = self._daily_rows(checkpoint, checkpoint.recent, checkpoint.through)
-        rows = self._daily_rows(checkpoint, history, end)
-
         settled_through = max(start, end - HISTORY_REPLAY_WINDOW)
-        settled_day = settled_through.astimezone(self._zone).date()
-        settled_day_start = midnight(settled_day, self._zone)
-        prefix = checkpoint.settled_totals if settled_day_start <= start else GridDuration()
-        totals = prefix + grid_duration(self._entities, history, max(start, settled_day_start), settled_through)
         self._commit(
             replace(
                 checkpoint,
                 through=end,
                 settled_through=settled_through,
-                settled_totals=totals,
                 recent=trim_history(history, settled_through),
             ),
-            [row for day, row in rows.items() if row != previous.get(day)],
+            GridWindow(start, end, grid_intervals(self._entities, history, start, end, self._zone)),
         )
         return end < until
 
@@ -286,24 +292,58 @@ class GridHistorySync:
         if before is None:
             return False
 
-        rows = []
         for _ in range(BACKFILL_BATCH_DAYS):
             day = before - ONE_DAY
-            start, end = midnight(day, self._zone), midnight(before, self._zone)
-            if start == end:
+            start = midnight(day, self._zone)
+            end = min(midnight(before, self._zone), checkpoint.through)
+            if start >= end:
                 before = day
                 continue
             history = self._read_history(self._entities, start, end)
             if not history:
                 # No transitions or carry-in states: there are no earlier states left.
-                before = None
-                break
-            if row := grid_duration(self._entities, history, start, end).row(day):
-                rows.append(row)
+                self._commit(replace(checkpoint, backfill_before=None))
+                return False
+            checkpoint = replace(checkpoint, backfill_before=day)
+            self._commit(checkpoint, GridWindow(
+                start, end, grid_intervals(self._entities, history, start, end, self._zone),
+            ), preserve_known=True)
             before = day
+        if self._checkpoint.backfill_before != before:
+            self._commit(replace(checkpoint, backfill_before=before))
+        return True
 
-        self._commit(replace(checkpoint, backfill_before=before), rows)
-        return before is not None
+
+def upload_grid_history(
+    config: SolaroidConfig, store: GridStore, plant_id: str,
+    post: Callable[[str, str, dict[str, Any]], dict[str, Any]] = post_payload,
+) -> bool:
+    batch = store.pending()
+    if batch is None:
+        return False
+    result = post(config.url, config.token, {"gridHistory": {**batch, "plantId": plant_id}})
+    if result.get("ok") is not True or result.get("gridRevision") != batch["revision"]:
+        raise RuntimeError("Grid history batch was not acknowledged")
+    store.acknowledge(batch["revision"])
+    return True
+
+
+def sync_grid_uploads(config: SolaroidConfig, interval: int) -> None:
+    credential = None
+    binding = None
+    while True:
+        try:
+            if credential is None:
+                credential = GridStore(GRID_STORE_PATH, grid_scope(config))
+            if binding is None:
+                binding = connect_grid_journal(config, credential)
+            plant_id, store = binding
+            if not upload_grid_history(config, store, plant_id):
+                time.sleep(5)
+        except Exception as error:
+            logging.warning("Grid history upload deferred: %s", error)
+            binding = None
+            time.sleep(interval)
 
 
 def sync_grid_history(config: SolaroidConfig, interval: int) -> None:
@@ -315,13 +355,16 @@ def sync_grid_history(config: SolaroidConfig, interval: int) -> None:
         logging.warning("Grid history disabled: configure three distinct voltage sensors")
         return
 
+    credential = None
     sync = None
     waiting_for_sensors = False
     next_live = 0.0
 
     while True:
         try:
-            if sync is None:
+            if credential is None:
+                credential = GridStore(GRID_STORE_PATH, grid_scope(config))
+            if sync is None or sync.store.scope != credential.current_scope():
                 entities = resolve_grid_sensors(get_entity_ids(), configured)
                 if entities is None:
                     if not waiting_for_sensors:
@@ -332,7 +375,10 @@ def sync_grid_history(config: SolaroidConfig, interval: int) -> None:
                         waiting_for_sensors = True
                     time.sleep(interval)
                     continue
-                sync = GridHistorySync(config, get_time_zone(), datetime.now(UTC) - HISTORY_LAG, entities=entities)
+                sync = GridHistorySync(
+                    credential.current_journal(), get_time_zone(), datetime.now(UTC) - HISTORY_LAG, entities=entities,
+                )
+                next_live = 0.0
 
             if time.monotonic() >= next_live:
                 if sync.sync_latest(datetime.now(UTC) - HISTORY_LAG):
@@ -344,6 +390,8 @@ def sync_grid_history(config: SolaroidConfig, interval: int) -> None:
                 time.sleep(BACKFILL_PAUSE_SECONDS)
                 continue
             time.sleep(max(0, next_live - time.monotonic()))
+        except GridBindingChanged:
+            continue
         except Exception as error:
             logging.warning("Grid history sync deferred: %s", error)
             time.sleep(interval)

@@ -10,7 +10,7 @@ const DayNight = z.object({
   night: Number,
 })
 
-const Date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+const DateOnly = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const DateTime = z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
 
 const UtilityRecordDates = z.object({
@@ -70,23 +70,40 @@ export const Input = z.object({
   }),
 })
 
-const GridDay = z.object({
-  date: z.string().date()
-    .refine((date) => !date.startsWith('0000-'), 'Date must use a positive year')
-    .transform((date) => date as Solaroid.Supabase.Date.Ymd),
-  outageSeconds: z.number().int().nonnegative(),
-  observedSeconds: z.number().int().min(1).max(26 * 3600),
-}).strict().refine((day) => day.outageSeconds <= day.observedSeconds, {
-  path: ['outageSeconds'],
-  message: 'Outage duration cannot exceed observed duration',
+const MaxGridChanges = 20_000
+const GridTimestamp = z.string().datetime({ precision: 6 })
+  .refine((time) => time >= '2000-01-01' && Date.parse(time) <= Date.now() + 86_400_000, 'Invalid grid history date')
+
+const GridInterval = z.object({
+  startedAt: GridTimestamp,
+  observedUntil: GridTimestamp,
+  state: z.enum(['up', 'down']),
+  startsAtTransition: z.boolean(),
+  endKind: z.enum(['transition', 'gap', 'open']),
+  timeZone: z.string().min(1).max(64),
+}).strict().refine(({ startedAt, observedUntil }) => startedAt < observedUntil, {
+  path: ['observedUntil'],
+  message: 'Grid interval must have a positive duration',
 })
 
 export const GridHistoryInput = z.object({
-  gridDays: z.array(GridDay).min(1).max(31),
-}).strict().refine(({ gridDays }) => new Set(gridDays.map(({ date }) => date)).size === gridDays.length, {
-  path: ['gridDays'],
-  message: 'Grid days must have distinct dates',
-})
+  gridHistory: z.object({
+    plantId: z.string().min(1).optional(),
+    revision: z.number().int().positive().safe(),
+    removedStarts: z.array(GridTimestamp).max(MaxGridChanges),
+    intervals: z.array(GridInterval).max(MaxGridChanges),
+  }).strict().refine(({ removedStarts, intervals }) => {
+    const size = removedStarts.length + intervals.length
+    if (!size || size > MaxGridChanges) return false
+    const starts = new Set([...removedStarts, ...intervals.map(({ startedAt }) => startedAt)])
+    const sorted = [...intervals].sort((a, b) => a.startedAt.localeCompare(b.startedAt))
+    return starts.size === size && sorted.every((interval, index) => (
+      index === 0 || sorted[index - 1].observedUntil <= interval.startedAt
+    ))
+  }, 'Grid patch must contain distinct keys and non-overlapping intervals'),
+}).strict()
+
+export type GridHistoryPatch = z.infer<typeof GridHistoryInput>['gridHistory']
 
 export const Panel = z.object({
   azimuth: NumberFinite,
@@ -134,7 +151,7 @@ export const PvChangeOperations = z.array(
 export const Dam = z.object({
   result: z.array(
     z.object({
-      date: Date,
+      date: DateOnly,
       prices: z.array(z.number().finite()).length(24),
     }),
   ),

@@ -1,13 +1,15 @@
-import json
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from hashlib import sha256
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from solaroid.config import DtekConfig, NotificationsConfig, SolaroidConfig
-from solaroid.grid import GridDay, GridHistorySync, grid_duration, midnight, phase_present, resolve_grid_sensors
+from solaroid.grid import GridHistorySync, connect_grid_journal, get_grid_plant, grid_intervals, grid_scope, midnight, phase_present, resolve_grid_sensors, upload_grid_history
+from solaroid.grid_store import GridBindingChanged, GridInterval, GridSnapshot, GridStore, grid_timestamp
 from solaroid.ha import HistoryState
 
 
@@ -49,10 +51,6 @@ def recorder(timeline: dict[str, list[HistoryState]], reads: list[datetime]):
     return read
 
 
-def row(day: date, outage: int, observed: int) -> GridDay:
-    return {"date": day.isoformat(), "outageSeconds": outage, "observedSeconds": observed}
-
-
 @pytest.mark.parametrize("prefix", ["inverter_", "deye_sun_20k_lp_", ""])
 def test_discovery_accepts_one_triplet_regardless_of_prefix(prefix: str) -> None:
     expected = phases(prefix)
@@ -88,7 +86,7 @@ def test_phase_present(state: str | None, expected: bool | None) -> None:
     assert phase_present(state) is expected
 
 
-def test_overlapping_phase_losses_and_unknown_coverage() -> None:
+def test_overlapping_losses_count_once_and_unknown_does_not_restore() -> None:
     start = datetime(2026, 12, 10, 12, tzinfo=UTC)
 
     def sample(minute: int, value: str) -> HistoryState:
@@ -96,258 +94,445 @@ def test_overlapping_phase_losses_and_unknown_coverage() -> None:
 
     history = {
         PHASES[0]: [sample(-1, "230"), sample(1, "0"), sample(3, "230")],
-        PHASES[1]: [sample(-1, "215"), sample(2, "0"), sample(4, "unavailable"), sample(5, "220")],
+        PHASES[1]: [sample(-1, "215"), sample(2, "0"), sample(4, "unavailable"), sample(5, "0"), sample(7, "220")],
         PHASES[2]: [sample(-1, "228")],
     }
 
-    totals = grid_duration(PHASES, history, start, start + timedelta(minutes=20))
-
-    assert totals.row(start.date()) == row(start.date(), 180, 1140)
-
-
-def test_one_confirmed_loss_counts_when_other_phases_are_unknown() -> None:
-    start = datetime(2026, 12, 10, 12, tzinfo=UTC)
-    history = {
-        PHASES[1]: [
-            HistoryState(start + timedelta(seconds=30), "0"),
-            HistoryState(start + timedelta(seconds=90), "unknown"),
-        ],
-        PHASES[2]: [HistoryState(start, "230")],
-    }
-
-    assert grid_duration(PHASES, history, start, start + timedelta(hours=1)).row(start.date()) == row(start.date(), 60, 60)
-    assert grid_duration(PHASES, {}, start, start + timedelta(hours=1)).row(start.date()) is None
-
-
-@pytest.mark.parametrize(("day", "seconds"), [(date(2026, 3, 29), 82_800), (date(2026, 10, 25), 90_000)])
-def test_dst_day_uses_real_elapsed_seconds(day: date, seconds: int) -> None:
-    start, end = midnight(day, KYIV), midnight(day + ONE_DAY, KYIV)
-    history = {entity: [HistoryState(start, "0")] for entity in PHASES}
-
-    assert grid_duration(PHASES, history, start, end).row(day) == row(day, seconds, seconds)
-
-
-def test_restart_resumes_and_splits_outage_at_ha_midnight(tmp_path: Path) -> None:
-    day = date(2026, 12, 10)
-    start, boundary = midnight(day, KYIV), midnight(day + ONE_DAY, KYIV)
-    reads: list[datetime] = []
-    posts: list[list[GridDay]] = []
-    timeline = {entity: [HistoryState(start, "230")] for entity in PHASES}
-    timeline[PHASES[0]].extend([
-        HistoryState(boundary - timedelta(minutes=2), "0"),
-        HistoryState(boundary + timedelta(minutes=3), "230"),
-    ])
-    path = tmp_path / "grid.json"
-    first_cutoff = boundary - timedelta(minutes=1)
-    next_cutoff = boundary + timedelta(minutes=4)
-
-    def post(_url, _token, payload):
-        posts.append(payload["gridDays"])
-        return {"ok": True, "gridDaysStored": len(posts[-1])}
-
-    def sync(until):
-        return GridHistorySync(config(), KYIV, until, entities=PHASES, path=path,
-                               read_history=recorder(timeline, reads), post=post)
-
-    assert not sync(first_cutoff).sync_latest(first_cutoff)
-    restarted = sync(next_cutoff)
-    assert restarted.sync_latest(next_cutoff)
-    assert not restarted.sync_latest(next_cutoff)
-
-    assert reads == [start, first_cutoff - timedelta(hours=1), boundary - timedelta(hours=1)]
-    assert posts == [[row(day, 60, 86_340)], [row(day, 120, 86_400)], [row(day + ONE_DAY, 180, 240)]]
-
-
-def test_late_history_fills_empty_window_after_restart(tmp_path: Path) -> None:
-    start = datetime(2026, 12, 10, tzinfo=UTC)
-    timeline = {entity: [] for entity in PHASES}
-    reads: list[datetime] = []
-    posts: list[list[GridDay]] = []
-
-    def post(_url, _token, payload):
-        posts.append(payload["gridDays"])
-        return {"ok": True, "gridDaysStored": len(posts[-1])}
-
-    def sync(until):
-        return GridHistorySync(config(), ZoneInfo("UTC"), until, entities=PHASES, path=tmp_path / "grid.json",
-                               read_history=recorder(timeline, reads), post=post)
-
-    first_cutoff = start + timedelta(minutes=20)
-    first = sync(first_cutoff)
-    while first.sync_latest(first_cutoff):
-        pass
-    assert posts == []
-
-    for entity in PHASES:
-        timeline[entity].append(HistoryState(start, "230"))
-    timeline[PHASES[0]].extend([
-        HistoryState(start + timedelta(minutes=5), "0"),
-        HistoryState(start + timedelta(minutes=10), "230"),
-    ])
-    next_cutoff = start + timedelta(minutes=40)
-    restarted = sync(next_cutoff)
-    assert not restarted.sync_latest(next_cutoff)
-    assert not restarted.sync_latest(start + timedelta(hours=1))
-
-    assert posts == [[row(start.date(), 300, 2400)], [row(start.date(), 300, 3600)]]
-
-
-def test_late_history_replaces_both_sides_of_midnight(tmp_path: Path) -> None:
-    day = date(2026, 12, 10)
-    start, boundary = midnight(day, KYIV), midnight(day + ONE_DAY, KYIV)
-    timeline = {entity: [HistoryState(start, "230")] for entity in PHASES}
-    posts: list[list[GridDay]] = []
-
-    def post(_url, _token, payload):
-        posts.append(payload["gridDays"])
-        return {"ok": True, "gridDaysStored": len(posts[-1])}
-
-    first_cutoff = boundary + timedelta(minutes=4)
-    sync = GridHistorySync(config(), KYIV, first_cutoff, entities=PHASES, path=tmp_path / "grid.json",
-                           read_history=recorder(timeline, []), post=post)
-
-    assert sync.sync_latest(first_cutoff)
-    assert not sync.sync_latest(first_cutoff)
-    assert posts == [[row(day, 0, 86_400)], [row(day + ONE_DAY, 0, 240)]]
-
-    timeline[PHASES[0]].extend([
-        HistoryState(boundary - timedelta(minutes=2), "0"),
-        HistoryState(boundary + timedelta(minutes=3), "230"),
-    ])
-    assert not sync.sync_latest(boundary + timedelta(minutes=20))
-    assert not sync.sync_latest(boundary + timedelta(minutes=40))
-    assert posts[2:] == [
-        [row(day, 120, 86_400), row(day + ONE_DAY, 180, 1200)],
-        [row(day + ONE_DAY, 180, 2400)],
+    intervals = grid_intervals(PHASES, history, start, start + timedelta(minutes=20), KYIV)
+    assert [
+        (row.state, int((row.observed_until - row.started_at).total_seconds()), row.starts_at_transition, row.end_kind)
+        for row in intervals
+    ] == [
+        ("up", 60, False, "transition"),
+        ("down", 180, True, "gap"),
+        ("down", 120, False, "transition"),
+        ("up", 780, True, "open"),
     ]
 
 
-def test_replay_preserves_purged_totals_without_extending_their_coverage(tmp_path: Path) -> None:
-    start = datetime(2026, 12, 10, tzinfo=UTC)
+def test_simultaneous_phase_swaps_keep_one_interval() -> None:
+    start = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    midpoint = start + timedelta(minutes=10)
+    end = start + timedelta(minutes=20)
+    history = {
+        PHASES[0]: [HistoryState(start, "0"), HistoryState(midpoint, "230")],
+        PHASES[1]: [HistoryState(start, "230"), HistoryState(midpoint, "0")],
+    }
+    result = grid_intervals(PHASES, history, start, end, KYIV)
+    assert [(row.state, row.started_at, row.observed_until) for row in result] == [("down", start, end)]
+    assert not result[0].starts_at_transition
+
+
+def collector(path: Path, timeline: dict[str, list[HistoryState]], until: datetime, reads=None, *, cfg=None) -> GridHistorySync:
+    cfg = cfg or config()
+    store = GridStore(path, grid_scope(cfg)).current_journal()
+    sync = GridHistorySync(store, KYIV, until, entities=PHASES,
+                           read_history=recorder(timeline, reads if reads is not None else []))
+    while sync.sync_latest(until):
+        pass
+    return sync
+
+
+def restore_at(store: GridStore, start: datetime, stop: datetime, end_kind="transition") -> None:
+    batch = store.pending()
+    assert batch is not None
+    outages = [item for item in batch["intervals"] if item["state"] == "down"]
+    assert outages == [{
+        "startedAt": grid_timestamp(start), "observedUntil": grid_timestamp(stop),
+        "state": "down", "startsAtTransition": True, "endKind": end_kind, "timeZone": KYIV.key,
+    }]
+
+
+def test_offline_collection_survives_restart_and_spans_midnight(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
+    day = date(2026, 12, 10)
+    boundary = midnight(day + ONE_DAY, KYIV)
+    start, stop = boundary - timedelta(minutes=2), boundary + timedelta(minutes=3)
+    timeline = {entity: [HistoryState(midnight(day, KYIV), "230")] for entity in PHASES}
+    timeline[PHASES[0]].extend([HistoryState(start, "0"), HistoryState(stop, "230")])
+
+    collector(path, timeline, boundary - timedelta(minutes=1))
+    store = GridStore(path, grid_scope(config()))
+    restore_at(store, start, boundary - timedelta(minutes=1), "open")
+
+    def offline(_url, _token, _payload):
+        raise RuntimeError("offline")
+
+    with pytest.raises(RuntimeError, match="offline"):
+        upload_grid_history(config(), store, "plant", offline)
+
+    cutoff = boundary + timedelta(minutes=4)
+    collector(path, timeline, cutoff)
+    restored_store = GridStore(path, grid_scope(config()))
+    restore_at(restored_store, start, stop)
+    assert restored_store.load_checkpoint()["through"] == cutoff.isoformat()
+
+    uploads = []
+
+    def online(_url, _token, payload):
+        uploads.append(payload)
+        return {"ok": True, "gridRevision": payload["gridHistory"]["revision"]}
+
+    assert upload_grid_history(config(), restored_store, "plant", online)
+    assert not upload_grid_history(config(), restored_store, "plant", online)
+    assert len(uploads) == 1
+    assert uploads[0]["gridHistory"]["plantId"] == "plant"
+    # Sync acknowledgement never deletes the local journal.
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("select count(*) from grid_intervals where state = 'down'").fetchone() == (1,)
+
+
+def test_replay_fills_initially_empty_history_after_restart(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
+    beginning = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    timeline = {entity: [] for entity in PHASES}
+    store = GridStore(path, grid_scope(config()))
+
+    collector(path, timeline, beginning + timedelta(minutes=20))
+    assert store.pending() is None
+
+    for events in timeline.values():
+        events.append(HistoryState(beginning, "230"))
+    start, stop = beginning + timedelta(minutes=5), beginning + timedelta(minutes=10)
+    timeline[PHASES[0]].extend([HistoryState(start, "0"), HistoryState(stop, "230")])
+
+    collector(path, timeline, beginning + timedelta(minutes=40))
+    restore_at(store, start, stop)
+
+
+def test_late_recorder_change_removes_old_start_instead_of_duplicating_outage(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
+    beginning = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    timeline = {entity: [HistoryState(beginning, "230")] for entity in PHASES}
+    previous_start, stop = beginning + timedelta(minutes=15), beginning + timedelta(minutes=20)
+    timeline[PHASES[0]].extend([HistoryState(previous_start, "0"), HistoryState(stop, "230")])
+
+    collector(path, timeline, beginning + timedelta(minutes=30))
+    store = GridStore(path, grid_scope(config()))
+    restore_at(store, previous_start, stop)
+    store.acknowledge(store.pending()["revision"])
+
+    start = beginning + timedelta(minutes=5)
+    timeline[PHASES[0]].insert(1, HistoryState(start, "0"))
+    collector(path, timeline, beginning + timedelta(minutes=40))
+
+    restore_at(store, start, stop)
+    assert store.pending()["removedStarts"] == [grid_timestamp(previous_start)]
+
+
+def test_recent_purge_keeps_saved_coverage_without_extrapolation(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
+    start = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    at = lambda minutes: start + timedelta(minutes=minutes)
     timeline = {entity: [HistoryState(start, "230")] for entity in PHASES}
-    timeline[PHASES[0]].extend([
-        HistoryState(start + timedelta(minutes=30), "0"),
-        HistoryState(start + timedelta(minutes=40), "230"),
-        HistoryState(start + timedelta(minutes=80), "0"),
-        HistoryState(start + timedelta(minutes=85), "230"),
-    ])
-    posts: list[list[GridDay]] = []
+    timeline[PHASES[0]].extend([HistoryState(at(30), "0"), HistoryState(at(40), "230")])
 
-    def post(_url, _token, payload):
-        posts.append(payload["gridDays"])
-        return {"ok": True, "gridDaysStored": len(posts[-1])}
-
-    def sync(until):
-        return GridHistorySync(config(), ZoneInfo("UTC"), until, entities=PHASES, path=tmp_path / "grid.json",
-                               read_history=recorder(timeline, []), post=post)
-
-    first_cutoff = start + timedelta(hours=2)
-    assert not sync(first_cutoff).sync_latest(first_cutoff)
+    collector(path, timeline, at(70))
     for events in timeline.values():
         events.clear()
+    collector(path, timeline, at(90))
 
-    second_cutoff = first_cutoff + timedelta(minutes=20)
-    assert not sync(second_cutoff).sync_latest(second_cutoff)
-    assert posts == [[row(start.date(), 900, 7200)]]
-
-    for entity in PHASES:
-        timeline[entity].append(HistoryState(second_cutoff + timedelta(minutes=5), "230"))
-    timeline[PHASES[0]].extend([
-        HistoryState(second_cutoff + timedelta(minutes=10), "0"),
-        HistoryState(second_cutoff + timedelta(minutes=15), "230"),
-    ])
-    third_cutoff = second_cutoff + timedelta(minutes=20)
-    assert not sync(third_cutoff).sync_latest(third_cutoff)
-    assert posts[-1] == [row(start.date(), 1200, 8100)]
+    store = GridStore(path, grid_scope(config()))
+    restore_at(store, at(30), at(40))
+    batch = store.pending()
+    assert max(row["observedUntil"] for row in batch["intervals"]) == grid_timestamp(at(70))
+    assert batch["intervals"][-1]["endKind"] == "gap"
 
 
-def test_existing_checkpoint_keeps_accumulated_totals(tmp_path: Path) -> None:
-    start = datetime(2026, 12, 10, tzinfo=UTC)
-    through = start + timedelta(hours=2)
-    source = config()
-    zone = ZoneInfo("UTC")
-    path = tmp_path / "grid.json"
-    scope = sha256(json.dumps([source.url, source.token, PHASES, zone.key]).encode()).hexdigest()
-    path.write_text(json.dumps({
-        "scope": scope,
-        "through": through.isoformat(),
-        "outage_us": 600_000_000,
-        "observed_us": 7_200_000_000,
-        "backfill_before": None,
-    }), encoding="utf-8")
-    timeline = {entity: [HistoryState(through, "230")] for entity in PHASES}
-    posts: list[list[GridDay]] = []
+def test_upload_ack_only_clears_snapshot_while_collector_keeps_working(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
+    start = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    timeline = {entity: [HistoryState(start, "230")] for entity in PHASES}
+    collector(path, timeline, start + timedelta(minutes=20))
+    store = GridStore(path, grid_scope(config()))
 
     def post(_url, _token, payload):
-        posts.append(payload["gridDays"])
-        return {"ok": True, "gridDaysStored": 1}
+        collector(path, timeline, start + timedelta(minutes=40))
+        return {"ok": True, "gridRevision": payload["gridHistory"]["revision"]}
 
-    until = through + timedelta(minutes=20)
-    sync = GridHistorySync(source, zone, until, entities=PHASES, path=path,
-                           read_history=recorder(timeline, []), post=post)
+    assert upload_grid_history(config(), store, "plant", post)
+    pending = store.pending()
+    assert pending is not None
+    assert pending["intervals"][0]["observedUntil"] == grid_timestamp(start + timedelta(minutes=40))
 
-    assert not sync.sync_latest(until)
-    assert posts == [[row(start.date(), 600, 8400)]]
+    with pytest.raises(RuntimeError, match="not acknowledged"):
+        upload_grid_history(config(), store, "plant", lambda *_: {"ok": True})
+    assert store.pending() == pending
 
 
-def test_backfill_reaches_oldest_retained_reading_and_resumes(tmp_path: Path) -> None:
+def test_backfill_reaches_older_retained_history_and_joins_day_windows(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
     oldest = date(2026, 6, 1)
     today = oldest + timedelta(days=48)
     oldest_reading = midnight(oldest, KYIV) + timedelta(hours=12)
-    unknown_day = oldest + timedelta(days=2)
+    boundary = midnight(oldest + ONE_DAY, KYIV)
+    start, stop = boundary - timedelta(minutes=2), boundary + timedelta(minutes=3)
     reads: list[datetime] = []
-    posts: list[GridDay] = []
-    timeline = {
-        entity: [
-            HistoryState(oldest_reading, "230"),
-            HistoryState(midnight(unknown_day, KYIV), "unavailable"),
-            HistoryState(midnight(unknown_day + ONE_DAY, KYIV), "230"),
-        ] for entity in PHASES
-    }
+    timeline = {entity: [HistoryState(oldest_reading, "230")] for entity in PHASES}
+    timeline[PHASES[0]].extend([HistoryState(start, "0"), HistoryState(stop, "230")])
 
-    def post(_url, _token, payload):
-        posts.extend(payload["gridDays"])
-        return {"ok": True, "gridDaysStored": len(payload["gridDays"])}
-
-    def sync():
-        return GridHistorySync(config(), KYIV, midnight(today, KYIV) + timedelta(hours=1), entities=PHASES,
-                               path=tmp_path / "grid.json",
-                               read_history=recorder(timeline, reads), post=post)
-
-    assert sync().sync_backfill()
-    restarted = sync()
+    until = midnight(today, KYIV) + timedelta(hours=2)
+    sync = collector(path, timeline, until)
+    assert sync.sync_backfill()
+    restarted = collector(path, timeline, until, reads)
     while restarted.sync_backfill():
         pass
 
-    assert reads == [midnight(today - timedelta(days=offset), KYIV) for offset in range(1, 50)]
-    assert len(posts) == 47
-    assert posts[-1] == row(oldest, 0, 43_200)
-    assert not any(item["date"] == unknown_day.isoformat() for item in posts)
+    assert reads[-2:] == [midnight(oldest, KYIV), midnight(oldest - ONE_DAY, KYIV)]
+    store = GridStore(path, grid_scope(config()))
+    remote = {}
+
+    def upload(_url, _token, payload):
+        patch = payload["gridHistory"]
+        for key in patch["removedStarts"]:
+            remote.pop(key, None)
+        remote.update((row["startedAt"], row) for row in patch["intervals"])
+        return {"ok": True, "gridRevision": patch["revision"]}
+
+    while upload_grid_history(config(), store, "plant", upload):
+        pass
+    outages = [row for row in remote.values() if row["state"] == "down"]
+    assert [(row["startedAt"], row["observedUntil"], row["startsAtTransition"], row["endKind"]) for row in outages] == [
+        (grid_timestamp(start), grid_timestamp(stop), True, "transition"),
+    ]
+    assert store.load_checkpoint()["backfill_before"] is None
 
 
-@pytest.mark.parametrize("acknowledged", [False, True])
-def test_upload_failure_does_not_advance_checkpoint(tmp_path: Path, acknowledged: bool) -> None:
-    start = datetime(2026, 12, 10, 2, tzinfo=UTC)
-    end = start + timedelta(minutes=20)
-    path = tmp_path / "grid.json"
-    reads: list[datetime] = []
-    posts: list[list[GridDay]] = []
+def test_token_rotation_keeps_old_outage_start_and_pending_patches_after_purge(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
+    original = config()
+    rotated = replace(original, token="rotated")
+    start = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    outage_start = start + timedelta(minutes=5)
+    stop = start + timedelta(hours=2, minutes=30)
     timeline = {entity: [HistoryState(start, "230")] for entity in PHASES}
+    timeline[PHASES[0]].append(HistoryState(outage_start, "0"))
 
-    def post(_url, _token, payload):
-        posts.append(payload["gridDays"])
-        if len(posts) == 1:
-            if not acknowledged:
-                raise RuntimeError("server unavailable")
-            return {"ok": True}
-        return {"ok": True, "gridDaysStored": len(posts[-1])}
+    legacy = collector(path, timeline, start + timedelta(hours=2), cfg=original).store
+    first_batch = legacy.pending()
+    bound = legacy.bind_plant(grid_scope(original, "plant"), GridSnapshot(0, ()))
+    assert bound.pending() == first_batch
+    remote = {}
+    posted_tokens = []
 
-    sync = GridHistorySync(config(), ZoneInfo("UTC"), end, entities=PHASES, path=path,
-                           read_history=recorder(timeline, reads), post=post)
+    def post(_url, token, body):
+        patch = body["gridHistory"]
+        assert patch["plantId"] == "plant"
+        posted_tokens.append(token)
+        for key in patch["removedStarts"]:
+            remote.pop(key, None)
+        remote.update((row["startedAt"], row) for row in patch["intervals"])
+        rows = [remote[key] for key in sorted(remote)]
+        assert all(left["observedUntil"] <= right["startedAt"] for left, right in zip(rows, rows[1:]))
+        return {"ok": True, "gridRevision": patch["revision"]}
 
-    with pytest.raises(RuntimeError):
-        sync.sync_latest(end)
-    assert not path.exists()
-    assert not sync.sync_latest(end)
-    assert reads == [midnight(start.date(), ZoneInfo("UTC"))] * 2
-    assert posts == [[row(start.date(), 0, 1200)], [row(start.date(), 0, 1200)]]
+    assert upload_grid_history(original, bound, "plant", post)
+    collector(path, timeline, start + timedelta(hours=2, minutes=15), cfg=original)
+    before_rotation = bound.pending()
+    assert before_rotation is not None and before_rotation["revision"] > first_batch["revision"]
+
+    # Recorder retains the current down reading but has purged the original transition.
+    oldest = start + timedelta(hours=1, minutes=30)
+    timeline = {entity: [HistoryState(oldest, "230")] for entity in PHASES}
+    timeline[PHASES[0]] = [HistoryState(oldest, "0"), HistoryState(stop, "230")]
+    # HA keeps collecting even before the new credential can be verified online.
+    offline = collector(path, timeline, stop + timedelta(minutes=5), cfg=rotated)
+    assert offline.store.scope == grid_scope(rotated)
+    assert offline.store.scope != bound.scope
+    assert bound.pending() == before_rotation
+
+    resolved = offline.store.bind_plant(grid_scope(rotated, "plant"))
+    assert resolved.scope == bound.scope == offline.store.current_scope()
+    assert resolved.pending()["revision"] > before_rotation["revision"]
+    restore_at(resolved, outage_start, stop)
+    assert upload_grid_history(rotated, resolved, "plant", post)
+    assert posted_tokens == [original.token, rotated.token]
+    assert [row["startedAt"] for row in remote.values() if row["state"] == "down"] == [grid_timestamp(outage_start)]
+    assert resolved.pending() is None
+    assert offline.store.pending() is None
+    assert resolved.load_checkpoint()["through"] == (stop + timedelta(minutes=5)).isoformat()
+
+
+def test_new_credential_stages_history_without_changing_previous_plant(tmp_path: Path) -> None:
+    path = tmp_path / "grid.sqlite3"
+    cfg = config()
+    start = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    timeline = {entity: [HistoryState(start, "230")] for entity in PHASES}
+    legacy = collector(path, timeline, start + timedelta(minutes=20), cfg=cfg).store
+    first = legacy.bind_plant(grid_scope(cfg, "plant"), GridSnapshot(0, ()))
+    pending = first.pending()
+    checkpoint = first.load_checkpoint()
+    other = replace(cfg, token="other")
+    next_day = start + ONE_DAY
+    timeline = {entity: [HistoryState(next_day, "230")] for entity in PHASES}
+    staged = collector(path, timeline, next_day + timedelta(minutes=20), cfg=other).store
+
+    assert staged.scope != first.scope
+    assert first.pending() == pending
+    assert first.load_checkpoint() == checkpoint
+    other_pending = staged.pending()
+    second = staged.bind_plant(grid_scope(other, "other"), GridSnapshot(0, ()))
+
+    assert second.scope != first.scope
+    assert second.scope == staged.current_scope()
+    assert second.pending() == other_pending
+    assert first.pending() == pending
+    assert first.load_checkpoint() == checkpoint
+    assert legacy.current_scope() == first.scope
+
+
+def test_collector_cannot_write_to_staging_after_binding(tmp_path: Path) -> None:
+    cfg = config()
+    path = tmp_path / "grid.sqlite3"
+    start = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    timeline = {entity: [HistoryState(start, "230")] for entity in PHASES}
+    staged = collector(path, timeline, start + timedelta(minutes=20), cfg=cfg)
+    bound = staged.store.bind_plant(grid_scope(cfg, "plant"), GridSnapshot(0, ()))
+    before = bound.pending()
+
+    with pytest.raises(GridBindingChanged):
+        staged.sync_latest(start + timedelta(minutes=40))
+
+    assert staged.store.pending() is None
+    assert bound.pending() == before
+    resumed = collector(path, timeline, start + timedelta(minutes=40), cfg=cfg)
+    assert resumed.store.scope == bound.scope
+    assert resumed.store.pending()["revision"] > before["revision"]
+
+
+def test_grid_target_uses_ingest_auth_without_downloading_dashboard(monkeypatch) -> None:
+    cfg = config()
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"ok": True, "plantId": "plant"}
+
+    def get(url, **kwargs):
+        assert url == cfg.url
+        assert kwargs == {
+            "params": {"gridTarget": "1"}, "headers": {"Authorization": f"Bearer {cfg.token}"},
+            "timeout": 15, "allow_redirects": False,
+        }
+        return Response()
+
+    monkeypatch.setattr("solaroid.grid.requests.get", get)
+    assert get_grid_plant(cfg) == "plant"
+
+
+def test_reinstall_recovers_old_remote_start_and_revisions_before_upload(tmp_path: Path, monkeypatch) -> None:
+    cfg = config()
+    path = tmp_path / "fresh-grid.sqlite3"
+    retained = datetime(2026, 12, 10, 22, 5, tzinfo=UTC)
+    old_start = retained - timedelta(minutes=55) + timedelta(microseconds=123456)
+    old_end = retained + timedelta(minutes=10)
+    restored_at = retained + timedelta(hours=1)
+    revision = 2_000_000_000_000_000
+    old_outage = GridInterval(old_start, old_end, "down", True, "open", KYIV.key)
+    earlier = GridInterval(old_start - timedelta(hours=2), old_start - timedelta(hours=1), "up", False, "gap", KYIV.key)
+    timeline = {phase: [HistoryState(retained, "230")] for phase in PHASES}
+    timeline[PHASES[0]] = [HistoryState(retained, "0"), HistoryState(restored_at, "230")]
+    staged = collector(path, timeline, restored_at + timedelta(minutes=5)).store
+    assert staged.pending()["intervals"][0]["startedAt"] == grid_timestamp(retained)
+    requests = []
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, data):
+            self.data = data
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.data
+
+    def get(url, *, params, headers, **_kwargs):
+        assert url == cfg.url
+        assert headers["Authorization"] == f"Bearer {cfg.token}"
+        requests.append(params)
+        data = {"ok": True, "plantId": "plant"}
+        if "gridJournal" in params:
+            data["gridJournal"] = {
+                "revision": revision,
+                "intervals": [earlier.payload(), {
+                    **old_outage.payload(), "startedAt": old_start.astimezone(KYIV).isoformat(),
+                }],
+            }
+        return Response(data)
+
+    monkeypatch.setattr("solaroid.grid.requests.get", get)
+    assert not staged.has_plant_journal(grid_scope(cfg, "plant"))
+    plant_id, bound = connect_grid_journal(cfg, staged)
+    assert requests == [{"gridTarget": "1"}, {"gridJournal": "1"}]
+    assert bound.pending()["revision"] > revision
+    restore_at(bound, old_start, restored_at)
+    assert all(row["startedAt"] != grid_timestamp(earlier.started_at) for row in bound.pending()["intervals"])
+    with closing(sqlite3.connect(path)) as db:
+        count = db.execute(
+            "select count(*) from grid_intervals where scope = ? and started_at = ?",
+            (bound.scope, grid_timestamp(earlier.started_at)),
+        ).fetchone()
+        assert count == (1,)
+
+    remote = {row["startedAt"]: row for row in (earlier.payload(), old_outage.payload())}
+
+    def post(_url, _token, body):
+        patch = body["gridHistory"]
+        for key in patch["removedStarts"]:
+            remote.pop(key, None)
+        remote.update((row["startedAt"], row) for row in patch["intervals"])
+        rows = [remote[key] for key in sorted(remote)]
+        assert all(left["observedUntil"] <= right["startedAt"] for left, right in zip(rows, rows[1:]))
+        return {"ok": True, "gridRevision": patch["revision"]}
+
+    assert upload_grid_history(cfg, bound, plant_id, post)
+    assert [key for key, row in remote.items() if row["state"] == "down"] == [grid_timestamp(old_start)]
+    connect_grid_journal(cfg, staged)
+    assert requests == [{"gridTarget": "1"}, {"gridJournal": "1"}, {"gridTarget": "1"}]
+
+
+def test_snapshot_unavailable_leaves_staged_data_unbound(tmp_path: Path, monkeypatch) -> None:
+    cfg = config()
+    cut = datetime(2026, 12, 10, 12, tzinfo=UTC)
+    timeline = {phase: [HistoryState(cut, "230")] for phase in PHASES}
+    staged = collector(tmp_path / "grid.sqlite3", timeline, cut + timedelta(minutes=10)).store
+    pending = staged.pending()
+    scope = grid_scope(cfg, "plant")
+
+    def fail(_config, _plant):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr("solaroid.grid.get_grid_plant", lambda _: "plant")
+    monkeypatch.setattr("solaroid.grid.get_grid_snapshot", fail)
+    with pytest.raises(RuntimeError, match="offline"):
+        connect_grid_journal(cfg, staged)
+    assert staged.current_scope() == staged.scope
+    assert staged.pending() == pending
+    assert not staged.has_plant_journal(scope)
+
+
+def test_restores_before_collection_without_resending_or_backfilling_future_time(tmp_path: Path) -> None:
+    cfg = config()
+    cut = datetime(2026, 12, 10, 8, tzinfo=UTC)
+    started = cut - timedelta(hours=1)
+    remote = GridInterval(started, cut, "up", False, "open", KYIV.key)
+    store = GridStore(tmp_path / "grid.sqlite3", grid_scope(cfg))
+    bound = store.bind_plant(grid_scope(cfg, "plant"), GridSnapshot(100, (remote,)))
+    assert bound.pending() is None
+    assert bound.load_checkpoint()["through"] == cut.isoformat()
+    reads = []
+
+    def read(_entities, start, end):
+        reads.append((start, end))
+        return {}
+
+    sync = GridHistorySync(bound, KYIV, cut, entities=PHASES, read_history=read)
+    assert not sync.sync_backfill()
+    assert reads == [(midnight(cut.astimezone(KYIV).date(), KYIV), cut)]
+    assert bound.pending() is None

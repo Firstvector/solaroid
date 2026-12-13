@@ -1,6 +1,6 @@
 import { API_URL } from '../config'
 import { balance, consumedPrice, consumedTotal, electricHeatingSeasonThreshold, importTotal, payment, savings } from '../domain/formulas'
-import type { EnergySnapshot, ExportTax, GreenTariffReport, LoadedData, MonthReceipt, MonthRow, PlantComparison, PlantSpending, PlantSpendingType, ProductionProjection, ProjectionIssue, PvField, Tariff, UtilityMeterRecordDates } from '../domain/types'
+import type { EnergySnapshot, ExportTax, GreenTariffReport, GridDay, GridOutage, LoadedData, MonthReceipt, MonthRow, PlantComparison, PlantSpending, PlantSpendingType, ProductionProjection, ProjectionIssue, PvField, Tariff, UtilityMeterRecordDates } from '../domain/types'
 
 interface PlantRecord {
   readonly id: string
@@ -76,6 +76,8 @@ interface ApiResponse {
   readonly documentUrl?: string
   readonly plant?: PlantRecord
   readonly days?: readonly DayRecord[]
+  readonly gridDays?: readonly GridDay[]
+  readonly gridOutages?: readonly GridOutage[]
   readonly months?: readonly MonthRecord[]
   readonly tariffs?: readonly TariffRecord[]
   readonly reads?: Readonly<Record<string, readonly string[]>> | readonly string[]
@@ -133,12 +135,14 @@ export async function getMonthDocumentUrl(path: string): Promise<string> {
 export async function loadDashboardData(): Promise<LoadedData> {
   assertConfig()
 
-  const { plant, months, days, tariffs, reads, projection, projectionIssue, spendings } = await fetchDashboardData()
+  const { plant, months, days, gridDays, gridOutages, tariffs, reads, projection, projectionIssue, spendings } = await fetchDashboardData()
   const readablePlantScopes = normalizeReadablePlantScopes(reads)
   const loaded = toLoadedPlant({ plant, months, days, tariffs, projection, projectionIssue })
 
   return {
     ...loaded,
+    gridDays,
+    gridOutages,
     readablePlantIds: readablePlantIds(readablePlantScopes, plant.id),
     readablePlantScopes,
     scopes: currentPlantScopes(readablePlantScopes, plant.id),
@@ -263,6 +267,8 @@ async function fetchDashboardData(
   return {
     plant: data.plant,
     days: data.days ?? [],
+    gridDays: Array.isArray(data.gridDays) ? data.gridDays : [],
+    gridOutages: Array.isArray(data.gridOutages) ? data.gridOutages : [],
     months: data.months ?? [],
     records: data.records ?? [],
     tariffs: data.tariffs ?? [],

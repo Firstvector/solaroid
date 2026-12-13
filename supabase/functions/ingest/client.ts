@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, UPLOAD_MAX_SIZE, UPLOAD_TYPES } from './config.ts'
 import { Pvgis } from './pvgis.ts'
 import { comparePvChanges, InvalidPvHistoryError, reconstructPvConfigurationStages } from './pv_history.ts'
+import type { GridHistoryPatch } from './schema.ts'
 import { hash } from './utils/crypto.ts'
 import { dateUtil } from './utils/date.ts'
 
@@ -117,12 +118,46 @@ export class SupabaseClient implements
     if (error) throw new Error(`upsert failed on ${table}`, { cause: error })
   }
 
-  async upsertGridDays(rows: readonly Solaroid.Supabase.Grid.Day[]): Promise<void> {
-    const { error } = await this.client
-      .from('plant_grid_days')
-      .upsert(rows, { onConflict: 'plant_id,date' })
+  async syncGridHistory(plantId: Solaroid.Supabase.Plant.Id, patch: GridHistoryPatch): Promise<void> {
+    const { error } = await this.client.rpc('sync_plant_grid_history', {
+      p_plant_id: plantId,
+      p_revision: patch.revision,
+      p_removed_starts: patch.removedStarts,
+      p_intervals: patch.intervals,
+    })
+    if (error) throw new Error('grid history sync failed', { cause: error })
+  }
 
-    if (error) throw new Error('upsert failed on plant_grid_days', { cause: error })
+  async getGridHistory(plantId: Solaroid.Supabase.Plant.Id): Promise<Solaroid.Supabase.Grid.History> {
+    const { data, error } = await this.client.rpc('get_plant_grid_history', { p_plant_id: plantId })
+    if (error) throw new Error('grid history lookup failed', { cause: error })
+    return data
+  }
+
+  async #getGridRevision(plantId: Solaroid.Supabase.Plant.Id): Promise<number> {
+    const { data, error } = await this.client.from('plant_grid_sync')
+      .select('revision').eq('plant_id', plantId).maybeSingle()
+    if (error) throw new Error('grid journal revision lookup failed', { cause: error })
+    return data?.revision ?? 0
+  }
+
+  async getGridJournal(plantId: Solaroid.Supabase.Plant.Id): Promise<Solaroid.Supabase.Grid.Journal> {
+    const revision = await this.#getGridRevision(plantId)
+    const intervals: Solaroid.Supabase.Grid.Interval[] = []
+    let after: string | undefined
+    for (;;) {
+      const page = this.client.from('plant_grid_intervals')
+        .select('startedAt:started_at,observedUntil:observed_until,state,startsAtTransition:starts_at_transition,endKind:end_kind,timeZone:time_zone')
+        .eq('plant_id', plantId).order('started_at').limit(500)
+      const { data, error } = await (after ? page.gt('started_at', after) : page)
+      if (error) throw new Error('grid journal interval lookup failed', { cause: error })
+      if (!data.length) break
+      intervals.push(...data as Solaroid.Supabase.Grid.Interval[])
+      after = data[data.length - 1].startedAt
+    }
+    // The write RPC updates the revision and intervals atomically. Discard a view that crossed a write.
+    if (await this.#getGridRevision(plantId) !== revision) throw new Error('grid journal changed during read')
+    return { revision, intervals }
   }
 
   async updatePlantRow(

@@ -223,11 +223,34 @@ declare global {
     }
 
     namespace Grid {
-      interface Day {
-        readonly plant_id: Plant.Id
+      interface DayTotals {
         readonly date: Date.Ymd
-        readonly outage_seconds: number
-        readonly observed_seconds: number
+        readonly outageSeconds: number
+        readonly observedSeconds: number
+      }
+
+      interface Interval {
+        readonly startedAt: string
+        readonly observedUntil: string
+        readonly state: 'up' | 'down'
+        readonly startsAtTransition: boolean
+        readonly endKind: 'transition' | 'gap' | 'open'
+        readonly timeZone: string
+      }
+
+      interface Journal {
+        readonly revision: number
+        readonly intervals: readonly Interval[]
+      }
+
+      interface Outage extends Omit<Interval, 'state'> {
+        readonly firstDate: Date.Ymd
+        readonly lastDate: Date.Ymd
+      }
+
+      interface History {
+        readonly gridDays: readonly DayTotals[]
+        readonly gridOutages: readonly Outage[]
       }
     }
 

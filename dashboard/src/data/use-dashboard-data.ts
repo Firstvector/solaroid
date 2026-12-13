@@ -13,6 +13,8 @@ export function useDashboardData(initialData?: LoadedData): DashboardDataState {
   const [state, setState] = useState<DashboardDataHookState>(() => ({
     rows: [],
     dailyRows: [],
+    gridDays: [],
+    gridOutages: [],
     readablePlantIds: [],
     readablePlantScopes: {},
     scopes: [],

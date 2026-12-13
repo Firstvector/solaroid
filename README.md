@@ -65,7 +65,8 @@ Canonical tables:
 
 - `plants`: plant ID, launch date, optional commercial date, and optional electric-heating import threshold. A null `commercial_date` means the plant is non-commercial.
 - `days`: daily cumulative snapshots, including production, day/night export, import, consumption, inverter-reported losses, and daily currency rates.
-- `plant_grid_days`: confirmed grid outage and observed seconds by plant and Home Assistant local date. Separate from energy snapshots, so backfill does not require matching `days` rows.
+- `plant_grid_intervals`: observed grid up/down intervals, with UTC timestamps, HA time zone, and observed transition or gap markers. Separate from energy snapshots, so backfill does not require matching `days` rows.
+- `plant_grid_sync`: latest accepted interval patch revision per plant, so delayed retries cannot overwrite newer history.
 - `months`: monthly cumulative snapshots, including production, day/night export, import, consumption, inverter-reported losses, and optional manual USD/UAH fallback rates.
 - `month_tariffs`: immutable monthly import/export tariffs and export taxes.
 - `currency_rates`: shared daily USD/UAH and EUR/UAH source cache used by telemetry ingestion.
@@ -181,20 +182,42 @@ interface Input {
 Grid history uses a separate JSON body on the same POST route, with the same raw ingest token:
 
 ```json
-{"gridDays":[{"date":"2026-12-10","outageSeconds":21600,"observedSeconds":79200}]}
+{
+  "gridHistory": {
+    "plantId": "example-plant",
+    "revision": 1796940000000000,
+    "removedStarts": [],
+    "intervals": [{
+      "startedAt": "2026-12-09T21:30:00.000000Z",
+      "observedUntil": "2026-12-10T00:00:00.000000Z",
+      "state": "down",
+      "startsAtTransition": true,
+      "endKind": "transition",
+      "timeZone": "Europe/Kyiv"
+    }]
+  }
+}
 ```
 
-Each batch contains 1-31 distinct dates. The function derives `plant_id` from the token and replaces totals on conflict with `(plant_id, date)`. It returns `{"ok":true,"gridDaysStored":1}` for the example. Retries do not add durations twice. No change to the telemetry payload or dashboard GET responses.
+The function derives `plant_id` from the token and rejects a supplied `plantId` that does not match. Each patch removes obsolete starts, upserts intervals by `(plant_id, started_at)`, and advances the revision in one transaction. Repeated or older revisions are acknowledged without changing stored history. The response is `{"ok":true,"gridRevision":1796940000000000}` for the example. The telemetry POST payload is unchanged.
 
 ### Read
 
 ```http
 GET /functions/v1/ingest
+GET /functions/v1/ingest?gridTarget=1
+GET /functions/v1/ingest?gridJournal=1
 GET /functions/v1/ingest?plant=bondas
 GET /functions/v1/ingest?plant=bondas&granularity=2026-06-08
 GET /functions/v1/ingest?plant=bondas&granularity=2026-06
 GET /functions/v1/ingest?plant=bondas&granularity=2026
 ```
+
+The full own-plant response derives `gridDays` (`date`, `outageSeconds`, `observedSeconds`) and `gridOutages` (observed down intervals, with their HA-local first/last dates). Comparison and granularity reads omit both. A grid history lookup failure does not block energy data.
+
+`gridTarget=1` returns only the ingest token's plant identity (`{"ok":true,"plantId":"example-plant"}`), without loading snapshots or grid history. Dashboard tokens cannot use this lookup.
+
+`gridJournal=1` returns `plantId` and `gridJournal: { revision, intervals }` for the ingest token's own plant. It includes both up and down intervals, ordered by start, without dashboard data. The function rejects a read if the revision changes while intervals are being fetched.
 
 ### Monthly tariff What-if
 
@@ -310,6 +333,8 @@ Dashboard modes:
 - Monthly: ROI, finance, production, import, consumption, inverter losses, forecast, monthly data table.
 - Daily: selected-range aggregate KPIs, daily charts, daily data table with month selector and inverter losses.
 - Comparison: compares two readable plants by selected daily or monthly period.
+
+Monthly and Daily show Finance beside Production, Consumption beside Import, then Losses beside Grid state on desktop. Mobile stacks them in the same order. Grid state plots recorded downtime per day or summed by month within the selected range, including dates without energy snapshots. The chart tables show unavailable, available, and observed time. A gap means no observation; a zero marker means observed time with no recorded outage. Grid state has no projection.
 
 Portal mode remembers the last successfully opened plant in local storage, like the language preference. On the next load it restores that plant only if it still appears in the user's assigned plant list; otherwise it opens the first available plant. A failed plant load does not change the preference. Storage failures do not prevent opening a dashboard. HA token mode is unchanged.
 
@@ -799,11 +824,19 @@ The add-on uses the existing HA API connection to find one complete `grid_l1_vol
 
 A recorded `0 V` on any phase counts as grid unavailable. A positive reading is present; all three must be present to count the grid as up. Unknown, unavailable, and missing states do not imply an outage. Overlapping phase losses count once. Durations use HA-local dates and elapsed seconds across midnight and daylight-saving changes.
 
-The background worker backfills retained detailed phase history in bounded day windows, newest first. It also syncs roughly every 20 minutes, with a one-minute lag. Each sync re-reads the preceding hour to catch late Recorder commits, even across midnight. It replaces overlapping totals instead of adding them twice. Settled totals and already recorded parts of the replay window survive Recorder purges; cached readings are not extended into unobserved time. The worker resumes from `/data/solaroid-grid-history.json` after a restart and only advances past observed totals after the batch is acknowledged. Recorder or backend failures do not prevent energy ingestion. Raw voltage readings and event timestamps are not sent to Supabase.
+The background collector backfills retained detailed phase history in bounded day windows, newest first. It checks for new history about every 20 minutes with a one-minute lag and replays the preceding hour to catch late Recorder commits. Adjacent intervals of the same state are merged across midnight and backfill windows. Already observed time survives Recorder purges; cached readings are not extended into unobserved time.
 
-Days with no known time have no stored row. For a closed 24-hour day, 6 hours of outage and 22 observed hours mean 16 hours up and 2 hours unknown. Purged history and explicit unavailability cannot be recovered from hourly HA statistics. An HA or Recorder interruption that leaves no state change in the archive cannot be distinguished from a held reading.
+The add-on commits intervals, the Recorder checkpoint, and pending upload patches together in `/data/solaroid-grid-history.sqlite3`. A separate worker uploads and retries without blocking local collection or energy ingestion. Acknowledgement clears pending patches, not the local journal. Collection continues without internet as long as HA and its Recorder are running. Supabase receives interval boundaries and states, not raw voltage readings.
 
-Apply the `plant_grid_days` migration and deploy the updated `ingest` function before rolling out the add-on. Grid totals are stored only; no dashboard UI or public read endpoint yet.
+The uploader binds a credential to the authenticated plant at the configured API endpoint. An unverified credential collects to isolated local staging, even offline. Verification attaches those observations to the resolved plant, preserving known observations and the existing upload queue. Token rotation for that plant keeps its history, including time no longer retained by Recorder. A token for a different plant never uploads the previous plant's journal. When upgrading an existing interval journal, keep the current token until the updated add-on has connected once so it can bind that journal before rotation.
+
+On first install or after loss of the local journal, the add-on loads the plant's Supabase intervals and revision before uploading. It merges retained Recorder observations into that baseline, preserves earlier history that Recorder no longer has, and sends only changes. If the snapshot cannot be loaded, collection continues locally and uploads wait. Existing bound journals do not download the snapshot on restart.
+
+The daily and monthly Grid state charts split interval durations by HA-local date, including daylight-saving changes. Dates with no known time are unobserved rather than counted as zero outages. For a closed 24-hour day, 6 hours down and 22 observed hours mean 16 hours up and 2 hours unknown. The chart info popup lists the full observed duration of each outage overlapping the selected range and counts those with a confirmed start. A cross-midnight outage is one interval, though its seconds appear in both days. Unknown gaps are marked partial; they are not restorations. An ongoing outage is measured only up to the last observed time.
+
+Daily and monthly From/To and presets include both grid and energy history. A preset ends at the latest recorded date or month from either source. Monthly presets count calendar months, including unobserved months between the first and last records. These months remain selectable and show no data. Periods with only grid history do not create energy rows.
+
+**Upgrade:** Export `plant_grid_days` first if you need to keep old daily totals. The interval migration drops it; daily totals and the old JSON checkpoint do not contain recoverable outage timestamps. Backfill reconstructs detailed outages only from history that HA Recorder still retains. Apply the interval migration, deploy the updated `ingest` function, then update the add-on and dashboard. Old grid clients must update; the telemetry payload is unchanged.
 
 ### Utility meter and notifications
 

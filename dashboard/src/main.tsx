@@ -30,6 +30,16 @@ import { API_URL, APP_MODE, RUNTIME_ACCESS_TOKEN, SUPABASE_ANON_KEY, SUPABASE_UR
 import { moneyFromUah, moneyFromUsd, moneyToUah, rowRoiMoney, sumRowsFromUah, sumRowsRoiMoney, type Currency } from "./domain/money";
 import { calculateCommercialEndRecovery, calculatePayback } from "./domain/payback";
 import { calculateForecast, type ForecastResult } from "./domain/forecast";
+import {
+  dailyHistoryBounds,
+  dailyPresetRange,
+  dailyRangePresets,
+  dateKey,
+  historyMonthKeys,
+  latestDailyMonthRange,
+  selectedDailyDateRange,
+  type DailyRangeKey,
+} from "./domain/date-range";
 import { plantSpendingTypeLabel, plantSpendingTypeTotals } from "./domain/spendings";
 import type { GreenTariffReconciliationValue, GreenTariffReport, MonthReceipt, MonthTariffScenario } from "./domain/types";
 import {
@@ -40,6 +50,9 @@ import {
   exportPayout as splitExportPayout,
   exportTotal,
   greenTariffReceiptReconciliation,
+  gridHistorySeries,
+  gridOutageSeconds,
+  gridOutagesInRange,
   importCostBreakdown,
   investmentUsdRateForDate,
   monthlyPaceEstimate,
@@ -55,7 +68,7 @@ import {
   type EnergyByZone,
   type ImportCostBreakdown,
 } from "./domain/formulas";
-import type { DataState, LoadedData, MonthRow, PlantComparison, PlantSpending, ProductionProjection, PvField, Tariff } from "./domain/types";
+import type { DataState, GridDuration, GridHistorySeries, GridOutage, LoadedData, MonthRow, PlantComparison, PlantSpending, ProductionProjection, PvField, Tariff } from "./domain/types";
 import { PdfPreview } from "./PdfPreview";
 import { RecordsButton, RecordsModal } from "./Records";
 import {
@@ -67,14 +80,12 @@ import {
 import "./styles.css";
 
 type RangeKey = "all" | "range";
-type DailyRangeKey = "all" | "7d" | "14d" | "21d" | "30d" | "range";
 type ViewMode = "monthly" | "daily" | "comparison";
 type PlantComparisonMode = "daily" | "monthly";
 type DocumentsView = "list" | "pdf" | "details";
 type ReceiptDetailsTab = "reconciliation" | "data";
 type TariffScenarioCell = "export" | "import" | "usdRate";
 const monthRangePresets = [1, 3, 6, 12] as const;
-const dailyRangePresets = [7, 14, 21, 30] as const;
 type Lang = "en" | "uk";
 const IS_HA_MODE = APP_MODE === "ha";
 interface PlantComparisonResult {
@@ -268,6 +279,17 @@ const i18n = {
     slope: "Slope",
     loss: "Loss",
     losses: "Losses",
+    gridState: "Grid state",
+    gridUnavailable: "Down",
+    gridAvailable: "Up",
+    gridObserved: "Observed",
+    gridOutages: "Outages",
+    confirmedOutages: "Confirmed outages",
+    gridOutageWindow: "Recorded interval",
+    gridOutageDuration: "Duration",
+    gridOutageOpen: "Ongoing",
+    gridOutagePartial: "Partial",
+    noGridData: "No data",
     lossesInfo: "These are the losses the inverter can see and report. Once energy leaves the inverter, it does not know the wire length, cable condition, connection quality, meter-side differences, or other downstream losses.",
     mounting: "Mounting",
     location: "Location",
@@ -607,6 +629,17 @@ const i18n = {
     slope: "Нахил",
     loss: "Втрати",
     losses: "Втрати",
+    gridState: "Стан мережі",
+    gridUnavailable: "Відсутня",
+    gridAvailable: "Доступна",
+    gridObserved: "Записано",
+    gridOutages: "Відключення",
+    confirmedOutages: "Підтверджені відключення",
+    gridOutageWindow: "Період спостереження",
+    gridOutageDuration: "Тривалість",
+    gridOutageOpen: "Триває",
+    gridOutagePartial: "Неповні дані",
+    noGridData: "Немає даних",
     lossesInfo: "Це втрати, які інвертор може бачити й показати. Коли енергія виходить з інвертора, він уже не знає довжину кабелю, стан кабелю, якість з'єднань, різницю на боці лічильника чи інші втрати далі по лінії.",
     mounting: "Монтаж",
     location: "Локація",
@@ -987,13 +1020,6 @@ function storedLang(): Lang | undefined {
 
 function useLanguage() {
   return React.useContext(LanguageContext);
-}
-
-function dateKey(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 function formatNumber(value: number, maximumFractionDigits = 2, minimumFractionDigits = 0) {
@@ -1900,58 +1926,6 @@ function filteredMonthlyRows(
   return sourceRows.filter((row) => monthKey(row.date) >= from && monthKey(row.date) <= to);
 }
 
-function shiftedDateKey(date: Date, days: number) {
-  const shifted = new Date(date);
-  shifted.setDate(shifted.getDate() + days);
-  return dateKey(shifted);
-}
-
-function latestDailyMonthRange(sourceRows: readonly MonthRow[]) {
-  const first = sourceRows[0];
-  const latest = sourceRows.at(-1);
-  if (!first || !latest) return ["", ""] as const;
-
-  const firstKey = dateKey(first.date);
-  const latestKey = dateKey(latest.date);
-  const latestMonthStart = `${monthKey(latest.date)}-01`;
-  return [latestMonthStart < firstKey ? firstKey : latestMonthStart, latestKey] as const;
-}
-
-function filteredDailyRows(
-  sourceRows: readonly MonthRow[],
-  range: DailyRangeKey,
-  fromDate: string,
-  toDate: string,
-) {
-  if (range === "all") return sourceRows;
-
-  const latest = sourceRows.at(-1);
-  if (!latest) return sourceRows;
-
-  if (range.endsWith("d")) {
-    const count = Number.parseInt(range, 10);
-    const from = shiftedDateKey(latest.date, -(count - 1));
-    const to = dateKey(latest.date);
-    return sourceRows.filter((row) => {
-      const key = dateKey(row.date);
-      return key >= from && key <= to;
-    });
-  }
-
-  if (!fromDate || !toDate) {
-    const [defaultFrom, defaultTo] = latestDailyMonthRange(sourceRows);
-    return sourceRows.filter((row) => {
-      const key = dateKey(row.date);
-      return key >= defaultFrom && key <= defaultTo;
-    });
-  }
-  const [from, to] = fromDate <= toDate ? [fromDate, toDate] : [toDate, fromDate];
-  return sourceRows.filter((row) => {
-    const key = dateKey(row.date);
-    return key >= from && key <= to;
-  });
-}
-
 function firstDateKey(rows: readonly MonthRow[]) {
   return rows.length ? dateKey(rows[rows.length - 1].date) : "";
 }
@@ -2035,9 +2009,13 @@ function App({
   const [range, setRange] = useState<RangeKey>("all");
   const [rangeFromMonth, setRangeFromMonth] = useState("");
   const [rangeToMonth, setRangeToMonth] = useState("");
+  const dailyDateBounds = useMemo(
+    () => dailyHistoryBounds(dataState.dailyRows, dataState.gridDays),
+    [dataState.dailyRows, dataState.gridDays],
+  );
   const [dailyRange, setDailyRange] = useState<DailyRangeKey>("range");
-  const [dailyFromDate, setDailyFromDate] = useState(() => latestDailyMonthRange(dataState.dailyRows)[0]);
-  const [dailyToDate, setDailyToDate] = useState(() => latestDailyMonthRange(dataState.dailyRows)[1]);
+  const [dailyFromDate, setDailyFromDate] = useState(() => dailyDateBounds ? latestDailyMonthRange(dailyDateBounds)[0] : "");
+  const [dailyToDate, setDailyToDate] = useState(() => dailyDateBounds?.[1] ?? "");
   const [currency, setCurrency] = useState<Currency>("UAH");
   const [firstMonth, setFirstMonth] = useState("");
   const [secondMonth, setSecondMonth] = useState("");
@@ -2181,13 +2159,25 @@ function App({
     window.requestAnimationFrame(() => portalPlantSelectorButtonRef.current?.focus());
   }, []);
   const monthOptions = useMemo(
-    () => dataState.rows.map((row) => [monthKey(row.date), formatMonthYear(row.date, lang)] as const),
-    [dataState.rows, lang],
+    () => historyMonthKeys(dataState.rows, dataState.gridDays),
+    [dataState.gridDays, dataState.rows],
   );
 
-  const dailyRows = useMemo(
-    () => filteredDailyRows(dataState.dailyRows, dailyRange, dailyFromDate, dailyToDate),
-    [dailyFromDate, dailyRange, dailyToDate, dataState.dailyRows],
+  const dailySelection = useMemo(
+    () => selectedDailyDateRange(dailyDateBounds, dailyRange, dailyFromDate, dailyToDate),
+    [dailyDateBounds, dailyFromDate, dailyRange, dailyToDate],
+  );
+  const dailyRows = useMemo(() => {
+    if (!dailySelection) return dataState.dailyRows;
+    const [from, to] = dailySelection;
+    return dataState.dailyRows.filter((row) => {
+      const key = dateKey(row.date);
+      return key >= from && key <= to;
+    });
+  }, [dailySelection, dataState.dailyRows]);
+  const dailyGridHistory = useMemo(
+    () => gridHistorySeries(dataState.gridDays, "daily", dailySelection, dailyDateBounds),
+    [dailyDateBounds, dailySelection, dataState.gridDays],
   );
 
   useEffect(() => {
@@ -2215,22 +2205,25 @@ function App({
 
   useEffect(() => {
     if (!monthOptions.length) return;
-    const firstMonth = monthOptions[0][0];
-    const latestMonth = monthOptions.at(-1)?.[0] ?? firstMonth;
-    if (!rangeFromMonth || !monthOptions.some(([value]) => value === rangeFromMonth)) setRangeFromMonth(firstMonth);
-    if (!rangeToMonth || !monthOptions.some(([value]) => value === rangeToMonth)) setRangeToMonth(latestMonth);
+    const firstMonth = monthOptions[0];
+    const latestMonth = monthOptions.at(-1) ?? firstMonth;
+    if (!monthOptions.includes(rangeFromMonth)) setRangeFromMonth(firstMonth);
+    if (!monthOptions.includes(rangeToMonth)) setRangeToMonth(latestMonth);
   }, [monthOptions, rangeFromMonth, rangeToMonth]);
 
   useEffect(() => {
-    const latest = dataState.dailyRows.at(-1);
-    if (!latest) return;
-    const first = dataState.dailyRows[0];
-    if (!first) return;
-    const firstKey = dateKey(first.date);
-    const [defaultFrom, latestKey] = latestDailyMonthRange(dataState.dailyRows);
+    if (!dailyDateBounds) return;
+    if (dailyRange !== "all" && dailyRange !== "range" && dailySelection) {
+      const [from, to] = dailySelection;
+      if (dailyFromDate !== from) setDailyFromDate(from);
+      if (dailyToDate !== to) setDailyToDate(to);
+      return;
+    }
+    const [firstKey, latestKey] = dailyDateBounds;
+    const [defaultFrom] = latestDailyMonthRange(dailyDateBounds);
     if (!dailyFromDate || dailyFromDate < firstKey || dailyFromDate > latestKey) setDailyFromDate(defaultFrom);
     if (!dailyToDate || dailyToDate < firstKey || dailyToDate > latestKey) setDailyToDate(latestKey);
-  }, [dailyFromDate, dailyToDate, dataState.dailyRows]);
+  }, [dailyDateBounds, dailyFromDate, dailyRange, dailySelection, dailyToDate]);
 
   useEffect(() => {
     if (viewMode !== "monthly") setMonthlyCompareOpen(false);
@@ -2336,6 +2329,16 @@ function App({
   const rows = useMemo(() => {
     return filteredMonthlyRows(monthlySourceRows, range, rangeFromMonth, rangeToMonth);
   }, [monthlySourceRows, range, rangeFromMonth, rangeToMonth]);
+  const monthlyGridHistory = useMemo(() => {
+    const first = monthOptions[0];
+    const last = monthOptions.at(-1);
+    return gridHistorySeries(
+      dataState.gridDays,
+      "monthly",
+      range === "range" && rangeFromMonth && rangeToMonth ? [rangeFromMonth, rangeToMonth] : undefined,
+      first && last ? [first, last] : undefined,
+    );
+  }, [dataState.gridDays, monthOptions, range, rangeFromMonth, rangeToMonth]);
   const tariffOverrideMonths = useMemo(() => new Set(Object.keys(tariffScenarios)), [tariffScenarios]);
   const tariffScenarioCells = useMemo(() => {
     const sourceRows = new Map(dataState.rows.map((row) => [monthKey(row.date), row]));
@@ -2368,14 +2371,13 @@ function App({
       .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
     return values.length ? values.reduce((sum, value) => sum + value, 0) : undefined;
   }, [dataState.launchDate, productionProjection, rows]);
-  const dailyDateBounds = useMemo(
-    () => [dataState.dailyRows[0] ? dateKey(dataState.dailyRows[0].date) : "", dataState.dailyRows.at(-1) ? dateKey(dataState.dailyRows.at(-1)!.date) : ""] as const,
-    [dataState.dailyRows],
-  );
-
   const openDocumentsModal = (row: MonthRow) => {
     setDocumentsModalRow(dataState.rows.find((sourceRow) => monthKey(sourceRow.date) === monthKey(row.date)) ?? row);
   };
+
+  const openGridDetails = React.useCallback((title: string, body: React.ReactNode) => {
+    setInfoModal({ kind: "chartInfo", title, body });
+  }, []);
 
   const applyTariffScenario = (key: string, scenario: MonthTariffScenario) => {
     const sourceRow = dataState.rows.find((row) => monthKey(row.date) === key);
@@ -3457,6 +3459,8 @@ function App({
           <PreservedView dependencies={[
             showPlaceholders,
             dailyRows,
+            dailyGridHistory,
+            dataState.gridOutages,
             dataState.dailyRows,
             firstDay,
             secondDay,
@@ -3477,6 +3481,9 @@ function App({
           ) : (
             <DailyDashboard
               rows={dailyRows}
+              gridHistory={dailyGridHistory}
+              gridOutages={dataState.gridOutages}
+              onGridDetails={openGridDetails}
               allRows={dataState.dailyRows}
               firstDay={firstDay}
               secondDay={secondDay}
@@ -3608,6 +3615,8 @@ function App({
             dataState.rows,
             monthlyProductionCapacity,
             monthlyEstimateAsOf,
+            monthlyGridHistory,
+            dataState.gridOutages,
           ]}>
           <>
         <PeriodCompareModal
@@ -3625,6 +3634,91 @@ function App({
         />
         <div className="dashboard-charts">
         <section id="finance" className="chart-grid">
+          <ChartPanel
+            className="dashboard-chart-finance"
+            title={t.financeAndRoi}
+            legend={[]}
+            headerActions={showPlaceholders ? (
+              <>
+                <SkeletonBlock className="chart-header-action-skeleton" />
+                <SkeletonBlock className="chart-header-action-skeleton" />
+              </>
+            ) : (
+              <>
+                {forecast || payback ? (
+                  <button type="button" className="ghost-button chart-header-action" onClick={() => setInfoModal("investmentForecast")}>
+                    <CalendarClock size={13} />
+                    <span>{t.forecast}</span>
+                  </button>
+                ) : null}
+                <button type="button" className="ghost-button chart-header-action" onClick={() => setInfoModal("investmentDetails")}>
+                  <List size={13} />
+                  <span>{t.detailsAction}</span>
+                </button>
+              </>
+            )}
+            infoLabel={t.finance}
+            onInfo={() => setInfoModal({ kind: "financeSummary", row: financeSummaryRow ?? rows.at(-1) })}
+            infoDisabled={showPlaceholders}
+            totalSummaryLoading={showPlaceholders}
+            totalSummarySkeletonItemCount={3}
+            totalSummarySkeletonColumnCount={2}
+            totalSummary={{
+              month: t.totals,
+              columns: [t.value, t.performance],
+              items: [
+                {
+                  label: t.savings,
+                  color: colors.mint,
+                  value: formatDisplayMoney(totals.savingsDisplay, currency, lang),
+                  cells: [formatDisplayMoney(totals.savingsDisplay, currency, lang), pct(cumulativeRoiPercent)],
+                  cellTitles: [undefined, t.monthlyRangeRoiPerformanceTitle],
+                  cellClassNames: [undefined, "finance-roi-highlight"],
+                },
+                {
+                  label: t.payment,
+                  color: colors.green,
+                  value: formatDisplayMoney(totals.paymentsDisplay, currency, lang),
+                  cells: [
+                    formatDisplayMoney(totals.paymentsDisplay, currency, lang),
+                    totals.savingsDisplay
+                      ? `${formatNumber((totals.paymentsDisplay / totals.savingsDisplay) * 100, 2, 2)}%`
+                      : "",
+                  ],
+                  cellTitles: [undefined, t.monthlyRangePaymentPerformanceTitle],
+                },
+                {
+                  label: t.consumption,
+                  color: colors.ink,
+                  value: formatDisplayMoney(totals.savingsDisplay - totals.paymentsDisplay, currency, lang),
+                  cells: [
+                    formatDisplayMoney(totals.savingsDisplay - totals.paymentsDisplay, currency, lang),
+                    totals.savingsDisplay
+                      ? `${formatNumber(
+                          ((totals.savingsDisplay - totals.paymentsDisplay) / totals.savingsDisplay) * 100,
+                          2,
+                          2,
+                        )}%`
+                      : "",
+                  ],
+                  cellTitles: [undefined, t.monthlyRangeConsumptionPerformanceTitle],
+                },
+              ],
+            }}
+          >
+            {showPlaceholders ? (
+              <ChartSkeleton variant="dual-axis-line" inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle />
+            ) : (
+              <FinanceRoiChart
+                rows={rows}
+                currency={currency}
+                forecast={financeForecast}
+                investmentByMonth={investmentByMonth}
+                onSelectionChange={setFinanceSummaryRow}
+                fixedBarDensity
+              />
+            )}
+          </ChartPanel>
           <ChartPanel
             className="dashboard-chart-production"
             title={t.production}
@@ -3711,91 +3805,6 @@ function App({
               />
             )}
           </ChartPanel>
-          <ChartPanel
-            className="dashboard-chart-finance"
-            title={t.financeAndRoi}
-            legend={[]}
-            headerActions={showPlaceholders ? (
-              <>
-                <SkeletonBlock className="chart-header-action-skeleton" />
-                <SkeletonBlock className="chart-header-action-skeleton" />
-              </>
-            ) : (
-              <>
-                {forecast || payback ? (
-                  <button type="button" className="ghost-button chart-header-action" onClick={() => setInfoModal("investmentForecast")}>
-                    <CalendarClock size={13} />
-                    <span>{t.forecast}</span>
-                  </button>
-                ) : null}
-                <button type="button" className="ghost-button chart-header-action" onClick={() => setInfoModal("investmentDetails")}>
-                  <List size={13} />
-                  <span>{t.detailsAction}</span>
-                </button>
-              </>
-            )}
-            infoLabel={t.finance}
-            onInfo={() => setInfoModal({ kind: "financeSummary", row: financeSummaryRow ?? rows.at(-1) })}
-            infoDisabled={showPlaceholders}
-            totalSummaryLoading={showPlaceholders}
-            totalSummarySkeletonItemCount={3}
-            totalSummarySkeletonColumnCount={2}
-            totalSummary={{
-              month: t.totals,
-              columns: [t.value, t.performance],
-              items: [
-                {
-                  label: t.savings,
-                  color: colors.mint,
-                  value: formatDisplayMoney(totals.savingsDisplay, currency, lang),
-                  cells: [formatDisplayMoney(totals.savingsDisplay, currency, lang), pct(cumulativeRoiPercent)],
-                  cellTitles: [undefined, t.monthlyRangeRoiPerformanceTitle],
-                  cellClassNames: [undefined, "finance-roi-highlight"],
-                },
-                {
-                  label: t.payment,
-                  color: colors.green,
-                  value: formatDisplayMoney(totals.paymentsDisplay, currency, lang),
-                  cells: [
-                    formatDisplayMoney(totals.paymentsDisplay, currency, lang),
-                    totals.savingsDisplay
-                      ? `${formatNumber((totals.paymentsDisplay / totals.savingsDisplay) * 100, 2, 2)}%`
-                      : "",
-                  ],
-                  cellTitles: [undefined, t.monthlyRangePaymentPerformanceTitle],
-                },
-                {
-                  label: t.consumption,
-                  color: colors.ink,
-                  value: formatDisplayMoney(totals.savingsDisplay - totals.paymentsDisplay, currency, lang),
-                  cells: [
-                    formatDisplayMoney(totals.savingsDisplay - totals.paymentsDisplay, currency, lang),
-                    totals.savingsDisplay
-                      ? `${formatNumber(
-                          ((totals.savingsDisplay - totals.paymentsDisplay) / totals.savingsDisplay) * 100,
-                          2,
-                          2,
-                        )}%`
-                      : "",
-                  ],
-                  cellTitles: [undefined, t.monthlyRangeConsumptionPerformanceTitle],
-                },
-              ],
-            }}
-          >
-            {showPlaceholders ? (
-              <ChartSkeleton variant="dual-axis-line" inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle />
-            ) : (
-              <FinanceRoiChart
-                rows={rows}
-                currency={currency}
-                forecast={financeForecast}
-                investmentByMonth={investmentByMonth}
-                onSelectionChange={setFinanceSummaryRow}
-                fixedBarDensity
-              />
-            )}
-          </ChartPanel>
         </section>
 
         <section id="energy" className="chart-grid">
@@ -3860,6 +3869,7 @@ function App({
           >
             {showPlaceholders ? <ChartSkeleton variant="stacked" inspectorItemCount={3} inspectorProjectionToggle /> : <LossesMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
           </ChartPanel>
+          <GridStatePanel history={monthlyGridHistory} outages={dataState.gridOutages} onDetails={openGridDetails} loading={showPlaceholders} />
         </section>
         </div>
 
@@ -4406,7 +4416,7 @@ interface DashboardToolbarProps {
   readonly viewOptions: readonly ViewMode[];
   readonly range: RangeKey;
   readonly setRange?: (range: RangeKey) => void;
-  readonly monthOptions?: readonly (readonly [string, string])[];
+  readonly monthOptions?: readonly string[];
   readonly rangeFromMonth?: string;
   readonly rangeToMonth?: string;
   readonly setRangeFromMonth?: (month: string) => void;
@@ -4467,29 +4477,26 @@ function DashboardToolbar({
   const dailyRangeToolsRef = useRef<HTMLDivElement | null>(null);
   const applyMonthRangePreset = (count: number) => {
     const latestIndex = monthOptions.length - 1;
-    const latestMonth = monthOptions[latestIndex]?.[0];
-    const firstMonth = monthOptions[Math.max(0, latestIndex - count + 1)]?.[0];
+    const latestMonth = monthOptions[latestIndex];
+    const firstMonth = monthOptions[Math.max(0, latestIndex - count + 1)];
     if (!latestMonth || !firstMonth) return;
 
     setRange?.("range");
     setRangeFromMonth?.(firstMonth);
     setRangeToMonth?.(latestMonth);
   };
-  const applyDailyRangePreset = (count: number) => {
-    const latestDate = dailyDateBounds?.[1];
-    const firstDate = dailyDateBounds?.[0];
-    if (!latestDate || !firstDate) return;
-    const fromDate = shiftedDateKey(new Date(`${latestDate}T00:00:00`), -(count - 1));
-
-    setDailyRange?.(`${count}d` as DailyRangeKey);
-    setDailyFromDate?.(fromDate < firstDate ? firstDate : fromDate);
-    setDailyToDate?.(latestDate);
+  const applyDailyRangePreset = (count: typeof dailyRangePresets[number]) => {
+    const selected = dailyPresetRange(dailyDateBounds, count);
+    if (!selected) return;
+    setDailyRange?.(`${count}d`);
+    setDailyFromDate?.(selected[0]);
+    setDailyToDate?.(selected[1]);
   };
   const selectedMonthPreset = range === "range"
     ? monthRangePresets.find((count) => {
       const latestIndex = monthOptions.length - 1;
-      const latestMonth = monthOptions[latestIndex]?.[0];
-      const firstMonth = monthOptions[Math.max(0, latestIndex - count + 1)]?.[0];
+      const latestMonth = monthOptions[latestIndex];
+      const firstMonth = monthOptions[Math.max(0, latestIndex - count + 1)];
       return Boolean(latestMonth && firstMonth && rangeFromMonth === firstMonth && rangeToMonth === latestMonth);
     })
     : undefined;
@@ -4624,8 +4631,8 @@ function DashboardToolbar({
                       setRange?.("range");
                       setRangeFromMonth?.(event.target.value);
                     }}
-                    min={monthOptions[0]?.[0]}
-                    max={monthOptions.at(-1)?.[0]}
+                    min={monthOptions[0]}
+                    max={monthOptions.at(-1)}
                     disabled={isLoading}
                   />
                 </label>
@@ -4638,8 +4645,8 @@ function DashboardToolbar({
                       setRange?.("range");
                       setRangeToMonth?.(event.target.value);
                     }}
-                    min={monthOptions[0]?.[0]}
-                    max={monthOptions.at(-1)?.[0]}
+                    min={monthOptions[0]}
+                    max={monthOptions.at(-1)}
                     disabled={isLoading}
                   />
                 </label>
@@ -4677,7 +4684,7 @@ function DashboardToolbar({
                       {t.all}
                     </button>
                     {dailyRangePresets.map((count) => {
-                      const item = `${count}d` as DailyRangeKey;
+                      const item = `${count}d` as const;
                       return (
                         <button
                           key={item}
@@ -5227,8 +5234,8 @@ function MonthlyPageSkeletonTail() {
     <>
       <div className="dashboard-charts">
       <section id="finance" className="chart-grid">
-        <ChartPanelSkeleton className="dashboard-chart-production" chartSkeletonVariant="paired-line" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle totalSummaryItemCount={3} totalSummaryColumnCount={1} />
         <ChartPanelSkeleton className="dashboard-chart-finance" chartSkeletonVariant="dual-axis-line" hasLegend={false} hasHeaderInfo headerActionCount={2} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle totalSummaryItemCount={3} totalSummaryColumnCount={2} />
+        <ChartPanelSkeleton className="dashboard-chart-production" chartSkeletonVariant="paired-line" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle totalSummaryItemCount={3} totalSummaryColumnCount={1} />
       </section>
       <section id="energy" className="chart-grid">
         <ChartPanelSkeleton className="dashboard-chart-consumption" chartSkeletonVariant="paired" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} inspectorProjectionToggle totalSummaryItemCount={3} totalSummaryColumnCount={2} />
@@ -5236,6 +5243,7 @@ function MonthlyPageSkeletonTail() {
       </section>
       <section className="chart-grid">
         <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorProjectionToggle totalSummaryItemCount={3} />
+        <ChartPanelSkeleton className="dashboard-chart-grid-state" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
       </section>
       </div>
       <section id="data" className="data-section">
@@ -5256,13 +5264,14 @@ function DailyPageSkeleton() {
     <>
       <div className="dashboard-charts">
       <section id="energy" className="chart-grid">
-        <ChartPanelSkeleton className="dashboard-chart-production" chartSkeletonVariant="paired-line" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={1} totalSummaryItemCount={3} totalSummaryColumnCount={1} />
         <ChartPanelSkeleton className="dashboard-chart-finance" chartSkeletonVariant="dual-axis-line" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />
+        <ChartPanelSkeleton className="dashboard-chart-production" chartSkeletonVariant="paired-line" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={1} totalSummaryItemCount={3} totalSummaryColumnCount={1} />
       </section>
       <section id="finance" className="chart-grid">
         <ChartPanelSkeleton className="dashboard-chart-consumption" chartSkeletonVariant="paired" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />
         <ChartPanelSkeleton className="dashboard-chart-import" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
         <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
+        <ChartPanelSkeleton className="dashboard-chart-grid-state" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
       </section>
       </div>
       <section id="data" className="data-section">
@@ -8125,8 +8134,183 @@ function Grid({
   );
 }
 
+function gridDurationLabel(seconds: number, lang: Lang) {
+  const hourUnit = lang === "uk" ? "год" : "h";
+  const minuteUnit = lang === "uk" ? "хв" : "min";
+  if (seconds === 0) return `0 ${hourUnit}`;
+  if (seconds < 60) return `<1 ${minuteUnit}`;
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  return [hours ? `${formatNumber(hours, 0)} ${hourUnit}` : "", minutes % 60 ? `${minutes % 60} ${minuteUnit}` : ""]
+    .filter(Boolean).join(" ");
+}
+
+function gridInspector(
+  heading: string, duration: GridDuration | undefined, lang: Lang, infoAction?: () => void,
+): ChartInspectorSelection {
+  const t = i18n[lang];
+  const row = (label: string, color: string, seconds: number | undefined, missing = "—") => {
+    const value = seconds === undefined ? missing : gridDurationLabel(seconds, lang);
+    return { label, color, value, cells: [value] };
+  };
+  return {
+    month: heading,
+    columns: [t.value],
+    infoLabel: t.gridOutages,
+    infoAction,
+    items: [
+      row(t.gridUnavailable, colors.rose, duration?.outageSeconds, t.noGridData),
+      row(t.gridAvailable, colors.green, duration?.availableSeconds),
+      row(t.gridObserved, colors.ink, duration?.observedSeconds),
+    ],
+  };
+}
+
+function GridOutageDetails({ outages, observed, lang }: {
+  readonly outages: readonly GridOutage[];
+  readonly observed: boolean;
+  readonly lang: Lang;
+}) {
+  const t = i18n[lang];
+  if (!observed && !outages.length) return <p>{t.noGridData}</p>;
+  const confirmed = outages.filter((outage) => outage.startsAtTransition).length;
+  return (
+    <>
+      <p>{t.confirmedOutages}: <strong>{confirmed}</strong></p>
+      {outages.length ? (
+        <table className="price-comparison-table grid-outage-table">
+          <thead><tr><th>{t.gridOutageWindow}</th><th>{t.gridOutageDuration}</th></tr></thead>
+          <tbody>
+            {[...outages].reverse().map((outage) => {
+              const timestamp = (value: string) => formatLocalizedDate(new Date(value), lang, {
+                dateStyle: "medium",
+                timeStyle: "short",
+                timeZone: outage.timeZone,
+              });
+              const partial = !outage.startsAtTransition || outage.endKind === "gap";
+              return (
+                <tr key={outage.startedAt}>
+                  <th scope="row">
+                    <span>{timestamp(outage.startedAt)}</span>
+                    <small>{timestamp(outage.observedUntil)}</small>
+                  </th>
+                  <td>
+                    <span>{gridDurationLabel(gridOutageSeconds(outage), lang)}</span>
+                    {outage.endKind === "open" ? <small>{t.gridOutageOpen}</small> : null}
+                    {partial ? <small>{t.gridOutagePartial}</small> : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      ) : null}
+    </>
+  );
+}
+
+type OpenGridDetails = (title: string, body: React.ReactNode) => void;
+
+function GridStatePanel({ history, outages, onDetails, loading = false }: {
+  readonly history: GridHistorySeries;
+  readonly outages: readonly GridOutage[];
+  readonly onDetails: OpenGridDetails;
+  readonly loading?: boolean;
+}) {
+  const lang = useLanguage();
+  const t = i18n[lang];
+  const first = history.periods[0]?.key;
+  const last = history.periods.at(-1)?.key;
+  const openOutages = React.useCallback((heading: string, from: string, to: string, observed: boolean) => {
+    onDetails(
+      t.gridOutages + " · " + heading,
+      <GridOutageDetails outages={gridOutagesInRange(outages, from, to)} observed={observed} lang={lang} />,
+    );
+  }, [lang, onDetails, outages, t.gridOutages]);
+  return (
+    <ChartPanel
+      className="dashboard-chart-grid-state"
+      title={t.gridState}
+      legend={[]}
+      totalSummary={gridInspector(t.totals, history.total, lang, first && last
+        ? () => openOutages(t.totals, first, last, Boolean(history.total)) : undefined)}
+      totalSummaryLoading={loading}
+      totalSummarySkeletonItemCount={3}
+    >
+      {loading ? <ChartSkeleton variant="stacked" inspectorItemCount={3} /> : (
+        <GridStateChart history={history} openOutages={openOutages} />
+      )}
+    </ChartPanel>
+  );
+}
+
+function GridStateChart({ history, openOutages }: {
+  readonly history: GridHistorySeries;
+  readonly openOutages: (heading: string, from: string, to: string, observed: boolean) => void;
+}) {
+  const lang = useLanguage();
+  const t = i18n[lang];
+  const isMobile = useMediaQuery("(max-width: 820px)");
+  const { periods } = history;
+  const displayRows = useMemo(() => isMobile ? [...periods].reverse() : periods, [periods, isMobile]);
+  const inspectors = useMemo(() => new Map(periods.map(({ key, duration }) => {
+    const heading = key.length === 7 ? key.slice(5) + "." + key.slice(0, 4) : formatDayLabel(new Date(key + "T00:00:00"), lang);
+    return [key, gridInspector(heading, duration, lang, () => openOutages(heading, key, key, Boolean(duration)))];
+  })), [lang, openOutages, periods]);
+  const [scrollRef, viewportWidth] = useDesktopChartEndScroll(isMobile, true, periods.length, periods[0]?.key, periods.at(-1)?.key);
+  const { selection, selectedKey, target } = useChartInspector(inspectors, periods.at(-1)?.key);
+  const height = 300;
+  const pad = { left: 40, right: 18, top: 18, bottom: 42 };
+  const { width, band, plotStart } = chartDimensionsForItemCount(periods.length, isMobile, true, pad.left, 0, viewportWidth);
+  const plotHeight = height - pad.top - pad.bottom;
+  const base = pad.top + plotHeight;
+  const maxHours = Math.max(1, axisMax(periods.map(({ duration }) => (duration?.outageSeconds ?? 0) / 3600)));
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((fraction) => maxHours * fraction);
+  const hourUnit = lang === "uk" ? "год" : "h";
+
+  return (
+    <>
+      <div className="fixed-axis-chart-wrap">
+        <FixedChartAxis
+          ticks={ticks}
+          topForValue={(value) => 100 - 100 * value / maxHours}
+          formatValue={(value) => `${formatNumber(value, 2)} ${hourUnit}`}
+        />
+        <div className="chart-scroll" ref={scrollRef}>
+          <svg className="chart" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={t.gridState} style={{ width, maxWidth: "none" }}>
+            <Grid width={width} height={height} pad={pad} max={maxHours} />
+            {displayRows.map(({ key, duration }, index) => {
+              const x = plotStart + band * (index + 0.5);
+              const barHeight = duration ? Math.max(2, plotHeight * duration.outageSeconds / 3600 / maxHours) : 0;
+              return (
+                <g key={key}>
+                  {duration ? (
+                    <rect
+                      x={x - STACKED_CHART_BAR_WIDTH / 2} y={base - barHeight} width={STACKED_CHART_BAR_WIDTH}
+                      height={barHeight} rx="3" fill={duration.outageSeconds ? colors.rose : "var(--muted)"}
+                    />
+                  ) : null}
+                  <MonthTarget x={x - band / 2} y={pad.top} width={band} height={plotHeight}
+                    periodKey={key} active={selectedKey === key} target={target} />
+                  <text x={x} y={height - 14} textAnchor="middle">
+                    {key.length === 7 ? `${key.slice(5)}.${key.slice(2, 4)}` : key.slice(8)}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+      <ChartInspector selection={selection} hint={t.noGridData} />
+    </>
+  );
+}
+
 function DailyDashboard({
   rows,
+  gridHistory,
+  gridOutages,
+  onGridDetails,
   allRows,
   firstDay,
   secondDay,
@@ -8158,6 +8342,9 @@ function DailyDashboard({
   onRoiValueInfo,
 }: {
   readonly rows: readonly MonthRow[];
+  readonly gridHistory: GridHistorySeries;
+  readonly gridOutages: readonly GridOutage[];
+  readonly onGridDetails: OpenGridDetails;
   readonly allRows: readonly MonthRow[];
   readonly firstDay: string;
   readonly secondDay: string;
@@ -8227,7 +8414,7 @@ function DailyDashboard({
     () => sumRowsFromUah(selectedRows, (row) => row.electricitySavings, currency),
     [currency, selectedRows],
   );
-  if (!allRows.length) {
+  if (!allRows.length && !gridHistory.periods.length) {
     return (
       <div className="notice">
         <strong>{t.noDailyData}</strong>
@@ -8253,6 +8440,51 @@ function DailyDashboard({
 
       <div className="dashboard-charts">
       <section id="energy" className="chart-grid">
+        <ChartPanel
+          className="dashboard-chart-finance"
+          title={t.finance}
+          legend={[]}
+          totalSummary={{
+            month: t.totals,
+            columns: [t.value, t.performance],
+            items: [
+              {
+                label: t.savings,
+                color: colors.mint,
+                value: formatDisplayMoney(savingsDisplay, currency, lang),
+                cells: [formatDisplayMoney(savingsDisplay, currency, lang), pct(selectedRangeRoiPercent)],
+                cellTitles: [undefined, t.dailyRangeRoiPerformanceTitle],
+                cellClassNames: [undefined, "finance-roi-highlight"],
+              },
+              {
+                label: t.payment,
+                color: colors.green,
+                value: formatDisplayMoney(paymentDisplay, currency, lang),
+                cells: [
+                  formatDisplayMoney(paymentDisplay, currency, lang),
+                  savingsDisplay
+                    ? `${formatNumber((paymentDisplay / savingsDisplay) * 100, 2, 2)}%`
+                    : "",
+                ],
+                cellTitles: [undefined, t.dailyRangePaymentPerformanceTitle],
+              },
+              {
+                label: t.consumption,
+                color: colors.ink,
+                value: formatDisplayMoney(savingsDisplay - paymentDisplay, currency, lang),
+                cells: [
+                  formatDisplayMoney(savingsDisplay - paymentDisplay, currency, lang),
+                  savingsDisplay
+                    ? `${formatNumber(((savingsDisplay - paymentDisplay) / savingsDisplay) * 100, 2, 2)}%`
+                    : "",
+                ],
+                cellTitles: [undefined, t.dailyRangeConsumptionPerformanceTitle],
+              },
+            ],
+          }}
+        >
+          <MoneyChart rows={chartRows} currency={currency} investmentByPeriod={investmentByDay} fixedBarDensity />
+        </ChartPanel>
         <ChartPanel
           className="dashboard-chart-production"
           title={t.production}
@@ -8328,51 +8560,6 @@ function DailyDashboard({
             onCapacityChange={setProductionCapacity}
           />
         </ChartPanel>
-        <ChartPanel
-          className="dashboard-chart-finance"
-          title={t.finance}
-          legend={[]}
-          totalSummary={{
-            month: t.totals,
-            columns: [t.value, t.performance],
-            items: [
-              {
-                label: t.savings,
-                color: colors.mint,
-                value: formatDisplayMoney(savingsDisplay, currency, lang),
-                cells: [formatDisplayMoney(savingsDisplay, currency, lang), pct(selectedRangeRoiPercent)],
-                cellTitles: [undefined, t.dailyRangeRoiPerformanceTitle],
-                cellClassNames: [undefined, "finance-roi-highlight"],
-              },
-              {
-                label: t.payment,
-                color: colors.green,
-                value: formatDisplayMoney(paymentDisplay, currency, lang),
-                cells: [
-                  formatDisplayMoney(paymentDisplay, currency, lang),
-                  savingsDisplay
-                    ? `${formatNumber((paymentDisplay / savingsDisplay) * 100, 2, 2)}%`
-                    : "",
-                ],
-                cellTitles: [undefined, t.dailyRangePaymentPerformanceTitle],
-              },
-              {
-                label: t.consumption,
-                color: colors.ink,
-                value: formatDisplayMoney(savingsDisplay - paymentDisplay, currency, lang),
-                cells: [
-                  formatDisplayMoney(savingsDisplay - paymentDisplay, currency, lang),
-                  savingsDisplay
-                    ? `${formatNumber(((savingsDisplay - paymentDisplay) / savingsDisplay) * 100, 2, 2)}%`
-                    : "",
-                ],
-                cellTitles: [undefined, t.dailyRangeConsumptionPerformanceTitle],
-              },
-            ],
-          }}
-        >
-          <MoneyChart rows={chartRows} currency={currency} investmentByPeriod={investmentByDay} fixedBarDensity />
-        </ChartPanel>
       </section>
 
       <section id="finance" className="chart-grid">
@@ -8424,6 +8611,7 @@ function DailyDashboard({
         >
           <LossesMixChart rows={chartRows} fixedBarDensity />
         </ChartPanel>
+        <GridStatePanel history={gridHistory} outages={gridOutages} onDetails={onGridDetails} />
       </section>
       </div>
 

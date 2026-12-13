@@ -33,6 +33,8 @@ function summerPlant(): LoadedData {
       }],
       projection: { monthlyKwh: Array(12).fill(1_000), dailyKwh: Array(12).fill(100 / 3) },
     }),
+    gridDays: [{ date: '2026-09-01', outageSeconds: 3600, observedSeconds: 21_600 }],
+    gridOutages: [],
     readablePlantIds: [],
     readablePlantScopes: {},
     spendings: [{ id: 1, date: new Date('2026-09-01T00:00:00'), type: 'initial', amountUsd: 1_000 }],
@@ -70,6 +72,7 @@ describe('dashboard portal preload', () => {
     const state = initialHookState()
     expect(state.isLoading).toBe(true)
     expect(state.rows).toEqual([])
+    expect(state.gridDays).toEqual([])
     expect(state.electricHeatingThresholdKwh).toBeUndefined()
   })
 })

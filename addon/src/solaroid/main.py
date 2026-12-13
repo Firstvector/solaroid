@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from .config import load_config, SolaroidConfig
 from .dashboard import get_dashboard_port, start_dashboard_server
-from .grid import sync_grid_history
+from .grid import sync_grid_history, sync_grid_uploads
 from .ha import call_service, get_entity_state, get_instance_name, HomeAssistantError, CallService
 from .solaroid import build_payload, post_payload
 from .utility import Dtek, UtilityMeterFetchError, UtilityMeterStaleError, UtilityMeter
@@ -176,6 +176,7 @@ def main() -> None:
     config = load_config()
     start_dashboard_server(config, port=get_dashboard_port())
     Thread(target=sync_grid_history, args=(config, INGEST_INTERVAL_SECONDS), name="grid-history", daemon=True).start()
+    Thread(target=sync_grid_uploads, args=(config, INGEST_INTERVAL_SECONDS), name="grid-upload", daemon=True).start()
     um = Dtek(config.dtek)
     slot = datetime.now()
 

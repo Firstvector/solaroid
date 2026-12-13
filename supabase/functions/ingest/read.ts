@@ -9,6 +9,12 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
     throw new ForbiddenError()
   }
 
+  if (params.has('gridTarget') || params.has('gridJournal')) {
+    if (token.kind !== 'ingest' || plantId !== token.plant_id) throw new ForbiddenError()
+    if (params.has('gridJournal')) return { plantId, gridJournal: await client.getGridJournal(plantId) }
+    return { plantId: token.plant_id }
+  }
+
   const documentPath = params.get('document')
 
   if (documentPath) {
@@ -35,8 +41,17 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
     return client.getPlantDataForGranularity(plantId, granularity, includePrivateData, includeLocation)
   }
 
+  const [plant, gridHistory] = await Promise.all([
+    client.getPlant(plantId, includePrivateData, includeLocation),
+    includePrivateData ? client.getGridHistory(plantId).catch((error: unknown) => {
+      console.error('Grid history lookup failed', error)
+      return undefined
+    }) : undefined,
+  ])
+
   return {
-    ...await client.getPlant(plantId, includePrivateData, includeLocation),
+    ...plant,
+    ...gridHistory,
     reads: token.reads,
   }
 }

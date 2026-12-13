@@ -199,10 +199,44 @@ export interface UtilityMeterRecordDates {
   readonly previous: string
 }
 
+export interface GridDay {
+  readonly date: string
+  readonly outageSeconds: number
+  readonly observedSeconds: number
+}
+
+export interface GridOutage {
+  readonly startedAt: string
+  readonly observedUntil: string
+  readonly startsAtTransition: boolean
+  readonly endKind: 'transition' | 'gap' | 'open'
+  readonly timeZone: string
+  readonly firstDate: string
+  readonly lastDate: string
+}
+
+export interface GridDuration {
+  readonly outageSeconds: number
+  readonly availableSeconds: number
+  readonly observedSeconds: number
+}
+
+export interface GridPeriod {
+  readonly key: string
+  readonly duration?: GridDuration
+}
+
+export interface GridHistorySeries {
+  readonly periods: readonly GridPeriod[]
+  readonly total?: GridDuration
+}
+
 export interface DataState {
   readonly plantId: string
   readonly rows: readonly MonthRow[]
   readonly dailyRows: readonly MonthRow[]
+  readonly gridDays: readonly GridDay[]
+  readonly gridOutages: readonly GridOutage[]
   readonly readablePlantIds: readonly string[]
   readonly readablePlantScopes: Readonly<Record<string, readonly string[]>>
   readonly scopes: readonly string[]

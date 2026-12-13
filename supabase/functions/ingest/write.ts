@@ -84,16 +84,11 @@ async function write(request: Request, token: Solaroid.Supabase.Access.Token, cl
 
   const body: unknown = await request.json()
 
-  if (body && typeof body === 'object' && 'gridDays' in body) {
-    const { gridDays } = GridHistoryInput.parse(body)
-    await client.upsertGridDays(gridDays.map((day) => ({
-      plant_id: token.plant_id,
-      date: day.date,
-      outage_seconds: day.outageSeconds,
-      observed_seconds: day.observedSeconds,
-    })))
-
-    return { gridDaysStored: gridDays.length }
+  if (body && typeof body === 'object' && 'gridHistory' in body) {
+    const { gridHistory } = GridHistoryInput.parse(body)
+    if (gridHistory.plantId !== undefined && gridHistory.plantId !== token.plant_id) throw new ForbiddenError()
+    await client.syncGridHistory(token.plant_id, gridHistory)
+    return { gridRevision: gridHistory.revision }
   }
 
   const input = Input.parse(body)

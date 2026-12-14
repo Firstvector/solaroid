@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { exportTotal } from '../domain/formulas'
-import { configureDashboardAccess, loadDashboardData, loadPlantData, toLoadedPlant, toPlantSpending } from './supabase'
+import { configureDashboardAccess, loadDashboardData, loadPlantComparisons, toLoadedPlant, toPlantSpending } from './supabase'
 
 const plant = {
   id: 'bondas',
@@ -43,19 +43,43 @@ const greenTariffReport = {
 }
 
 describe('Supabase data mapping', () => {
-  it('loads grid history for the selected plant but skips it for comparisons', async () => {
+  it('keeps absent loss readings distinct from recorded zero in both granularities', () => {
+    const months = [
+      month('2026-01-01'),
+      { ...month('2026-02-01'), losses_day: null, losses_night: 2 },
+      { ...month('2026-03-01'), losses_day: 0, losses_night: null },
+      { ...month('2026-04-01'), losses_day: 0, losses_night: 0 },
+    ]
+    const days = months.map((row) => ({ ...row, uah_usd_rate: 40, uah_eur_rate: 45 }))
+    const loaded = toLoadedPlant({ plant, months, days })
+
+    for (const rows of [loaded.rows, loaded.dailyRows]) {
+      expect(rows.map((row) => [row.lossesDay, row.lossesNight])).toEqual([
+        [undefined, undefined], [undefined, 2], [0, undefined], [0, 0],
+      ])
+    }
+  })
+
+  it('loads grid history for the dashboard and batches comparison snapshots in one fetch', async () => {
     const gridDays = [{ date: '2026-12-13', spans: [], observedUntil: '2026-12-13T16:00:00Z' }]
-    const requests = vi.fn(async (url: URL) => Response.json({
-      ok: true,
-      plant: { ...plant, id: url.searchParams.get('plant') },
-      ...(url.searchParams.get('gridHistory') !== '0' ? { gridDays } : {}),
-    }))
+    const requests = vi.fn(async (url: URL, init: RequestInit) => {
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture')
+      const ids = url.searchParams.getAll('compare')
+      return Response.json(ids.length ? {
+        ok: true, comparison: ids.map((id) => ({ plant: { ...plant, id }, months: [month('2026-01-01')] })),
+      } : { ok: true, plant, gridDays })
+    })
     configureDashboardAccess({ apiUrl: 'https://example.test/ingest', plantId: 'bondas', token: 'fixture', tokenKind: 'auth' })
     vi.stubGlobal('fetch', requests)
     try {
       expect((await loadDashboardData()).gridDays).toEqual(gridDays)
-      await loadPlantData('levched')
-      expect(requests.mock.calls.map(([url]) => url.search)).toEqual(['?plant=bondas', '?plant=levched&gridHistory=0'])
+      const plants = await loadPlantComparisons(['bondas', 'levched'])
+      expect(plants.map((entry) => [entry.plantId, entry.rows.length])).toEqual([['bondas', 1], ['levched', 1]])
+      expect(await loadPlantComparisons([])).toEqual([])
+      expect(requests.mock.calls.map(([url]) => [...url.searchParams])).toEqual([
+        [['plant', 'bondas']],
+        [['compare', 'bondas'], ['compare', 'levched']],
+      ])
     } finally {
       vi.unstubAllGlobals()
       configureDashboardAccess({})

@@ -182,10 +182,14 @@ interface Input {
 ```http
 GET /functions/v1/ingest
 GET /functions/v1/ingest?plant=bondas
+GET /functions/v1/ingest?plant=bondas&comparison=1
+GET /functions/v1/ingest?compare=bondas&compare=levched
 GET /functions/v1/ingest?plant=bondas&granularity=2026-06-08
 GET /functions/v1/ingest?plant=bondas&granularity=2026-06
 GET /functions/v1/ingest?plant=bondas&granularity=2026
 ```
+
+Repeated `compare` parameters request one to five plant snapshots in a single GET. The Edge Function checks access to every requested plant before reading any snapshots. The `comparison` array contains successful daily and monthly snapshots with tariffs and PVGIS; individual read failures leave only those plants out. Both batch reads and single-plant `comparison=1` reads omit documents, spendings, and outages, even for the token's primary plant. Location still requires the same `loc` access. Deploy the Edge Function before the updated dashboard; no migration is required.
 
 ### Monthly tariff What-if
 
@@ -300,7 +304,7 @@ Dashboard modes:
 
 - Monthly: ROI, finance, production, import, consumption, inverter losses, forecast, monthly data table.
 - Daily: selected-range aggregate KPIs, daily charts, daily data table with month selector and inverter losses.
-- Comparison: compares two readable plants by selected daily or monthly period.
+- Comparison: compares two to five readable plants by day within a month or by month within a year.
 
 Portal mode remembers the last successfully opened plant in local storage, like the language preference. On the next load it restores that plant only if it still appears in the user's assigned plant list; otherwise it opens the first available plant. A failed plant load does not change the preference. Storage failures do not prevent opening a dashboard. HA token mode is unchanged.
 
@@ -309,6 +313,14 @@ The current month in the Production, Consumption, Import, and Losses charts incl
 When a projection is available, the month table has a Value/Projected switch in its value header. Past months have no switch. Production keeps PVGIS Expected as a reference; projected Export is compared with projected Production. The day/night tables keep the same splits, including Consumption's Solar column. Finance uses the existing finance forecast for the Savings and Payment outlines; projected Consumption is projected Savings minus Payment. Currency and What-if settings apply as usual. The switch changes only the selected-month table, not the chart or range totals.
 
 On mobile, Solaroid uses a compact icon-only bottom navigation ordered as Refresh, Overview, Comparison, and Settings. Portal mode adds Sign out before Refresh and, when multiple plants are assigned, a plant selector immediately after Sign out. Its surface is white in HA mode, and framed HA dashboards leave safe-area spacing to Home Assistant; standalone and portal views retain their own bottom inset. Overview keeps the Monthly/Daily and range controls at the top of its content. Settings opens a bottom sheet for language and currency. The ROI recovery block exposes compact Forecast and Breakdown actions for its existing detail popups. On desktop, the conditional portal plant selector sits immediately before Sign out. It opens a content-width-constrained searchable dropdown over a dimmed portal backdrop; arrow keys, Home/End, Enter, and Escape are supported. During plant loading the dropdown and backdrop remain visible, controls are disabled, and the selected row shows progress.
+
+### Plant comparison
+
+Use the searchable Plants picker to select two to five plants. The first five available plants are selected initially, including the current plant, which can be removed as long as two remain. Use the flag beside a selected plant to set the reference. Compare fetches uncached selected plants together in one request and reuses snapshots when the period or reference changes. The selected month or year stays selected when more periods become available. Refresh in an applied comparison reloads the selected plants together without downloading the full Overview payload. A successful Overview refresh clears the applied comparison and its cached snapshots. Missing readings appear as gaps and receive no delta.
+
+Chart tables show the reference first, with peer deltas on separate tinted rows. Deltas use `plant − reference` and divide by the absolute reference value for the percentage. A zero reference with a nonzero difference has no percentage. Losses require both day and night readings; missing readings are not treated as zero. For balance, lower is better and both displayed signs are inverted, so an improvement reads as positive. Other metrics keep the mathematical signs.
+
+Production Info lists each plant's actual output, stage-correct PVGIS expectation, performance, variance, and date-weighted capacity. Pick one peer to compare PV arrays with the reference. Panel location and distance still require the corresponding `loc` access.
 
 ### Records
 
@@ -335,9 +347,7 @@ Dashboard access behavior:
 - HA URLs with `#token=...` are treated as raw ingest-token access. The selected own plant has full location access.
 - Portal/Auth URLs use Supabase Auth access tokens. The dashboard uses `reads[plantId]` scopes from the Edge Function, including for the selected/current plant.
 - If a plant lacks `loc`, location links are hidden because coordinates are omitted from the response.
-- Plant information and comparison setup show panel locations only for plants with `loc`.
-- Production comparison uses each plant's stage-correct PVGIS expectation. Its popup shows actual production, PVGIS expectation, `actual / expected` performance, variance, and date-weighted capacity for periods spanning an upgrade.
-- Comparison deltas are first plant minus second plant. For production, export, ROI, and net payment, higher is better. For import, consumed energy, and inverter losses, lower is better but the displayed sign stays mathematical. For balance, lower/negative is better and the displayed sign is inverted so a better balance reads as positive.
+- Plant information and comparison details show panel locations only when allowed by these rules.
 
 Dashboard config:
 
@@ -413,7 +423,7 @@ balance = import_total - export
 consumed_price = consumed_day * price_import_day + consumed_night * price_import_night
 ```
 
-Losses are informational energy values reported by the inverter. They are shown as day/night splits in charts and data-table popups, but they are not used in ROI, payment, or balance formulas. The inverter can only report losses it can observe; after energy leaves the inverter, it does not know downstream wire length, cable condition, connection quality, meter-side differences, or other losses farther along the line.
+Solaroid reads the configured Home Assistant loss sensors and shows their day/night splits. The [Deye Solarman profile](https://github.com/davidrapan/ha-solarman/blob/main/custom_components/solarman/inverter_definitions/deye_p3.yaml#L1731) estimates loss as energy in minus energy out. Input is PV generation, grid import, battery discharge, and generator or microinverter input when metered. Output is measured load, grid export, and battery charging. The estimate includes inverter self-use and conversion loss but does not account for every loss outside the inverter's measurement points, such as in downstream wiring or connections. The Losses heading Info explains this calculation; it does not change payment, ROI, or balance calculations.
 
 Payment logic:
 
@@ -815,9 +825,11 @@ The outage popup groups entries by their Kyiv start date. Each row shows the tim
 
 Both Outages chart tables show on-grid and off-grid time as a share of the elapsed Kyiv calendar time in the selected bar or range. The current day or month stops at the dashboard's current time. Gaps are part of elapsed time but belong to neither state, so the two percentages may add up to less than 100%. Outage counts have no percentage.
 
+The Outages chart's heading Info explains why inverter grid voltage can disappear: the utility grid can go off, or a local voltage protection relay can disconnect phases in a setup without voltage stabilizers. The chart records availability at the inverter, not the cause.
+
 The [history API](https://contributors.home-assistant.io/core/internals/rest-api/#get-apihistoryperiodtimestamp) rereads yesterday and today until one minute before the shot. Startup and missed syncs reread retained history. Data already purged by Recorder cannot be recovered unless it had been sent to Supabase. There is no local queue. A gap can only be identified from the data Recorder makes available; a shutdown that leaves no state change in history cannot be reconstructed.
 
-Grid history is part of the same telemetry POST as `today` and `thisMonth`. A Recorder failure skips the optional `gridHistory` field; an Edge validation or write failure returns `gridStored: false` without failing energy ingestion. The `plant_grid_history` table stores UTC spans by Kyiv calendar date and atomically replaces only the reread window. Retried and older snapshots do not overwrite newer data. Full reads return `gridDays` for any authorized plant. Comparisons skip it with `gridHistory=0`; granularity reads never include it. This does not grant access to spendings or documents.
+Grid history is part of the same telemetry POST as `today` and `thisMonth`. A Recorder failure skips the optional `gridHistory` field; an Edge validation or write failure returns `gridStored: false` without failing energy ingestion. The `plant_grid_history` table stores UTC spans by Kyiv calendar date and atomically replaces only the reread window. Retried and older snapshots do not overwrite newer data. Full reads return `gridDays` for any authorized plant. Comparison batch reads, `comparison=1`, `gridHistory=0`, and granularity reads omit it.
 
 Monthly and daily dashboards include Outages even before observations arrive. Missing observations appear as gaps, not zero outages. Desktop pairs Finance with Production, Consumption with Import, and Losses with Outages. Mobile stacks the six charts in that order. The loading skeleton uses the same layout.
 

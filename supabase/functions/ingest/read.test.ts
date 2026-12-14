@@ -1,4 +1,5 @@
 import { deepStrictEqual, rejects } from 'node:assert/strict'
+import { ZodError } from 'zod'
 import { SupabaseClient } from './client.ts'
 import { ForbiddenError } from './errors.ts'
 import { read } from './read.ts'
@@ -57,7 +58,7 @@ Deno.test('read includes comparison location with loc scope', async () => {
     reads: { levched: ['loc'] },
   }
 
-  await read(new Request('https://example.test/ingest?plant=levched&granularity=2026'), locToken, client)
+  await read(new Request('https://example.test/ingest?plant=levched&comparison=1'), locToken, client)
 
   if (includePrivateData.length !== 1 || includePrivateData[0] !== false) {
     throw new Error('loc scope should not expose private plant data')
@@ -82,6 +83,40 @@ Deno.test('raw ingest token keeps full location access to its own plant', async 
   if (includeLocation.length !== 1 || includeLocation[0] !== true) {
     throw new Error('raw own-plant access should include location')
   }
+
+  await read(new Request('https://example.test/ingest?comparison=1'), ingestToken, client)
+  deepStrictEqual(includeLocation, [true, true])
+  deepStrictEqual(includePrivateData, [true, false])
+})
+
+Deno.test('comparison batch checks each plant and its location scope before reading lean snapshots', async () => {
+  const privateReads: boolean[] = []
+  const locationReads: boolean[] = []
+  const gridReads: boolean[] = []
+  const client = plantClient(privateReads, locationReads, gridReads)
+  const scopedToken: Solaroid.Supabase.Access.Token = { ...token, reads: { levched: ['loc'] } }
+  const request = (query: string) => new Request(`https://example.test/ingest?${query}`)
+
+  await rejects(read(request('compare=bondas&compare=unassigned'), scopedToken, client), ForbiddenError)
+  await rejects(read(request('compare='), scopedToken, client), ZodError)
+  await rejects(read(request(Array(6).fill('compare=bondas').join('&')), scopedToken, client), ZodError)
+  deepStrictEqual(privateReads, [])
+
+  const result = await read(request('compare=levched&compare=bondas&compare=levched&gridHistory=1&files=true'), scopedToken, client)
+  deepStrictEqual('comparison' in result && result.comparison?.map(({ plant }) => plant.id), ['levched', 'bondas'])
+  deepStrictEqual(privateReads, [false, false])
+  deepStrictEqual(locationReads, [true, false])
+  deepStrictEqual(gridReads, [false, false])
+})
+
+Deno.test('comparison batch keeps successful plants when one read fails', async () => {
+  const failure = new Error('fixture plant read failed')
+  const client = {
+    getPlant: (id: string) => id === 'levched' ? Promise.reject(failure) : Promise.resolve(plantData(id, false)),
+  } as unknown as SupabaseClient
+  const result = await read(new Request('https://example.test/ingest?compare=levched&compare=bondas'), token, client)
+  deepStrictEqual('comparison' in result && result.comparison?.map(({ plant }) => plant.id), ['bondas'])
+  await rejects(read(new Request('https://example.test/ingest?compare=levched'), token, client), failure)
 })
 
 Deno.test('read forbids document URLs for comparison plants', async () => {
@@ -163,7 +198,22 @@ Deno.test('full assigned-plant reads include grid history independently of priva
     for (const params of ['?plant=levched&gridHistory=0', '?granularity=2026-12-13']) {
       deepStrictEqual('gridDays' in await read(request(params), token, client), false)
     }
-    await rejects(read(request('?plant=unassigned'), token, client), ForbiddenError)
+    for (const plantId of ['bondas', 'levched']) {
+      const comparison = await read(request(`?plant=${plantId}&comparison=1&files=true&gridHistory=1`), token, client)
+      deepStrictEqual('gridDays' in comparison, false)
+      deepStrictEqual('spendings' in comparison, false)
+      deepStrictEqual('months' in comparison && comparison.months, [{ date: '2026-12-01' }])
+      deepStrictEqual('days' in comparison && comparison.days, [])
+    }
+    const batch = await read(request('?compare=bondas&compare=levched&gridHistory=1&files=true'), token, client)
+    deepStrictEqual('comparison' in batch && batch.comparison?.map((snapshot) => ({
+      id: snapshot.plant.id, months: snapshot.months, spendings: 'spendings' in snapshot, grid: 'gridDays' in snapshot,
+    })), [
+      { id: 'bondas', months: [{ date: '2026-12-01' }], spendings: false, grid: false },
+      { id: 'levched', months: [{ date: '2026-12-01' }], spendings: false, grid: false },
+    ])
+    await rejects(read(request('?plant=unassigned&comparison=1'), token, client), ForbiddenError)
+    deepStrictEqual(privateReads, ['plant_spendings', 'month_docs'])
     deepStrictEqual(gridReads, [{ p_plant_id: 'bondas' }, { p_plant_id: 'levched' }])
 
     failGridRead = true
@@ -205,11 +255,12 @@ const spendings: readonly Solaroid.Supabase.Plant.Spending.Record[] = [
   },
 ]
 
-function plantClient(includePrivateData: boolean[], includeLocation: boolean[]) {
+function plantClient(includePrivateData: boolean[], includeLocation: boolean[], includeGridHistory?: boolean[]) {
   return {
-    getPlant: (plantId: string, include = true, location = include) => {
+    getPlant: (plantId: string, include = true, location = include, grid = true) => {
       includePrivateData.push(include)
       includeLocation.push(location)
+      includeGridHistory?.push(grid)
       return Promise.resolve(plantData(plantId, include))
     },
     getPlantDataForGranularity: (plantId: string, _granularity: string, include = false, location = include) => {

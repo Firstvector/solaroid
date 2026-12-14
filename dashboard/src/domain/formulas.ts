@@ -22,6 +22,17 @@ import { elapsedKyivPeriodMs, type DateBounds } from './date-range'
 export const PERCENT_DIVISOR = 100
 export const ELECTRIC_HEATING_REGULAR_PRICE_MULTIPLIER = 4.32 / 2.64
 
+export function comparisonMetricDelta(value: number | undefined, reference: number | undefined) {
+  if (value === undefined || reference === undefined || !Number.isFinite(value) || !Number.isFinite(reference)) {
+    return undefined
+  }
+  const change = value - reference
+  return {
+    change,
+    percent: reference !== 0 ? change / Math.abs(reference) * PERCENT_DIVISOR : change === 0 ? 0 : undefined,
+  }
+}
+
 export interface GridTotals {
   readonly onMs: number
   readonly offMs: number

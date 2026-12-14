@@ -44,3 +44,23 @@ export function calendarPeriods([from, to]: DateBounds, period: 'monthly' | 'dai
   }
   return keys
 }
+
+const kyivOffset = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Kyiv', timeZoneName: 'longOffset' })
+
+function kyivMidnight(date: Date) {
+  const day = date.toISOString().slice(0, 10)
+  const offset = kyivOffset.formatToParts(date).find((part) => part.type === 'timeZoneName')?.value.slice(3)
+  return Date.parse(`${day}T00:00:00${offset || 'Z'}`)
+}
+
+export function elapsedKyivPeriodMs([from, to]: DateBounds, period: 'monthly' | 'daily', asOf: number) {
+  if (!from || !to) return 0
+
+  const monthly = period === 'monthly'
+  const start = new Date(`${monthly ? `${from}-01` : from}T00:00:00Z`)
+  const end = new Date(`${monthly ? `${to}-01` : to}T00:00:00Z`)
+  if (monthly) end.setUTCMonth(end.getUTCMonth() + 1)
+  else end.setUTCDate(end.getUTCDate() + 1)
+
+  return Math.max(0, Math.min(kyivMidnight(end), asOf) - kyivMidnight(start))
+}

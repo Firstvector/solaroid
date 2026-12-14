@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { dailyRecords } from './domain/formulas'
-import type { DailyRecordMetric, DailyRecordsOptions, MonthRow } from './domain/types'
+import type { DailyRecordMetric, DailyRecordsOptions, GridHistoryDay, MonthRow } from './domain/types'
 import { RecordsButton, RecordsModal } from './Records'
 
 function day(date: string, overrides: Partial<MonthRow> = {}): MonthRow {
@@ -19,6 +19,16 @@ function day(date: string, overrides: Partial<MonthRow> = {}): MonthRow {
 }
 
 const options: DailyRecordsOptions = { today: new Date('2026-12-08T15:00:00'), currency: 'UAH' }
+const emptyGrid = { gridDays: [], gridBounds: ['', ''] as const }
+const gridDays: readonly GridHistoryDay[] = [{
+  date: '2026-12-08', observedUntil: '2026-12-08T02:00:00Z', spans: [
+    { state: 'on', from: '2026-12-07T22:00:00Z', until: '2026-12-07T22:01:00Z' },
+    { state: 'off', from: '2026-12-07T22:01:00Z', until: '2026-12-07T22:01:30Z', confirmedStart: true },
+    { state: 'on', from: '2026-12-07T22:01:30Z', until: '2026-12-08T00:00:00Z' },
+    { state: 'off', from: '2026-12-08T00:00:00Z', until: '2026-12-08T01:15:00Z', confirmedStart: true },
+    { state: 'on', from: '2026-12-08T01:15:00Z', until: '2026-12-08T02:00:00Z' },
+  ],
+}]
 const metric = (rows: readonly MonthRow[], key: DailyRecordMetric, config = options) => dailyRecords(rows, config).metrics.find((record) => record.metric === key)!
 const labels = {
   production: 'Production', consumed: 'Consumed', import: 'Import', export: 'Export',
@@ -103,17 +113,18 @@ describe('daily records', () => {
 })
 
 describe('Records UI', () => {
-  it.each(['en', 'uk'] as const)('renders accessible trigger, seven metric choices, and inline units in %s', (lang) => {
+  it.each(['en', 'uk'] as const)('renders accessible trigger, the outage metric, and inline units in %s', (lang) => {
     const button = renderToStaticMarkup(createElement(RecordsButton, { lang, onClick: () => {}, isOpen: false, disabled: true }))
     expect(button).toContain(`aria-label="${lang === 'uk' ? 'Рекорди' : 'Records'}"`)
     expect(button).toContain('disabled=""')
     const markup = renderToStaticMarkup(createElement(RecordsModal, {
-      rows: [day('2026-12-01'), day('2026-12-02', { production: 150 })], options,
+      rows: [day('2026-12-01'), day('2026-12-02', { production: 150 })], options, ...emptyGrid,
       lang, t: labels, onClose: () => {},
     }))
     expect(markup).toContain('role="dialog"')
     expect(markup).toContain('aria-describedby="records-note"')
-    expect((markup.match(/<option /g) ?? [])).toHaveLength(7)
+    expect((markup.match(/<option /g) ?? [])).toHaveLength(8)
+    expect(markup).toContain(lang === 'uk' ? 'Відключення' : 'Outages')
     expect((markup.match(/<time /g) ?? [])).toHaveLength(2)
     expect(markup).toContain(lang === 'uk' ? 'Найменше' : 'Lowest')
     expect(markup).not.toContain('Compare:')
@@ -124,7 +135,7 @@ describe('Records UI', () => {
 
   it('formats English dates with a short month name', () => {
     const markup = renderToStaticMarkup(createElement(RecordsModal, {
-      rows: [day('2026-08-21')], options, lang: 'en', t: labels, onClose: () => {},
+      rows: [day('2026-08-21')], options, ...emptyGrid, lang: 'en', t: labels, onClose: () => {},
     }))
     expect(markup).toContain('Aug 21, 2026')
     expect(markup).not.toContain('21/08/2026')
@@ -143,9 +154,30 @@ describe('Records UI', () => {
 
   it('displays localized empty state without a misleading zero table', () => {
     const markup = renderToStaticMarkup(createElement(RecordsModal, {
-      rows: [], options, lang: 'uk', t: labels, onClose: () => {},
+      rows: [], options, ...emptyGrid, lang: 'uk', t: labels, onClose: () => {},
     }))
     expect(markup).toContain('ще немає збережених днів')
+    expect(markup).not.toContain('<table')
+  })
+
+  it('lists complete outages even without energy rows, in Kyiv time and with sub-minute precision', () => {
+    const markup = renderToStaticMarkup(createElement(RecordsModal, {
+      rows: [], options, gridDays, gridBounds: ['2026-12-08', '2026-12-08'], lang: 'en', t: labels, onClose: () => {},
+    }))
+    expect(markup).toContain('Completed outages: 2')
+    expect(markup).toContain('aria-label="Events"')
+    expect(markup).toContain('Longest')
+    expect(markup).toContain('Shortest')
+    expect(markup).toContain('Dec 8, 2026, 00:01')
+    expect(markup).toContain('>1\u00a0h 15\u00a0m<')
+    expect(markup).toContain('>30\u00a0s<')
+  })
+
+  it('shows no outage records for a range outside grid history', () => {
+    const markup = renderToStaticMarkup(createElement(RecordsModal, {
+      rows: [], options, gridDays, gridBounds: ['2026-12-06', '2026-12-06'], lang: 'en', t: labels, onClose: () => {},
+    }))
+    expect(markup).toContain('No complete outages in this range yet.')
     expect(markup).not.toContain('<table')
   })
 })

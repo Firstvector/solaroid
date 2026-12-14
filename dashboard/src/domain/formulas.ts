@@ -17,6 +17,7 @@ import type {
   Tariff,
 } from './types'
 import { rowRoiMoney, type Currency } from './money'
+import { elapsedKyivPeriodMs, type DateBounds } from './date-range'
 
 export const PERCENT_DIVISOR = 100
 export const ELECTRIC_HEATING_REGULAR_PRICE_MULTIPLIER = 4.32 / 2.64
@@ -61,6 +62,17 @@ export function gridPeriodTotals(days: readonly GridHistoryDay[], keys: readonly
   }
   const periods: readonly GridPeriod[] = keys.map((key) => ({ key, totals: byPeriod.get(key) }))
   return { periods, total }
+}
+
+export function gridTimeShares(totals: GridTotals | undefined, bounds: DateBounds, period: 'monthly' | 'daily', asOf: number) {
+  if (!totals) return undefined
+  const elapsed = elapsedKyivPeriodMs(bounds, period, asOf)
+  if (!(elapsed > 0)) return undefined
+
+  return {
+    on: totals.onMs / elapsed * PERCENT_DIVISOR,
+    off: totals.offMs / elapsed * PERCENT_DIVISOR,
+  }
 }
 
 interface ObservedGridSpan {
@@ -130,6 +142,17 @@ export function gridOutages(days: readonly GridHistoryDay[]): readonly GridOutag
     })
   }
   return outages
+}
+
+export function gridOutageRecords(days: readonly GridHistoryDay[], [from, to]: DateBounds, limit = 10) {
+  const outages = from && to ? gridOutages(days).filter((outage) =>
+    outage.end === 'confirmed' && !outage.partial && outage.firstDate <= to && outage.lastDate >= from
+  ) : []
+  return {
+    count: outages.length,
+    longest: [...outages].sort((a, b) => b.observedMs - a.observedMs || b.from - a.from).slice(0, limit),
+    shortest: outages.sort((a, b) => a.observedMs - b.observedMs || b.from - a.from).slice(0, limit),
+  }
 }
 
 export interface TotalInvestmentMoneyInput {

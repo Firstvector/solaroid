@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Trophy, X } from 'lucide-react'
-import { dailyRecords } from './domain/formulas'
+import { dailyRecords, gridOutageRecords } from './domain/formulas'
+import type { DateBounds } from './domain/date-range'
 import type { Currency } from './domain/money'
-import type { DailyRecord, DailyRecordMetric, DailyRecordsOptions, MonthRow } from './domain/types'
+import type { DailyRecord, DailyRecordMetric, DailyRecordsOptions, GridHistoryDay, MonthRow } from './domain/types'
+import { formatGridDuration } from './format-grid-duration'
 
 type Lang = 'en' | 'uk'
+type RecordsMetric = DailyRecordMetric | 'outages'
 
 const copy = {
   en: {
@@ -12,14 +15,26 @@ const copy = {
     solarCoverage: 'Solar coverage',
     note: 'Recorded days only. Today and the launch day are excluded. Ties show the latest day first.',
     empty: 'No recorded days in this range yet. Today and the launch day are excluded.',
-    days: 'Days', recorded: 'Recorded days', date: 'Date', invalidCount: 'Enter a whole number above zero.',
+    limit: 'Days', recorded: 'Recorded days', date: 'Date', invalidCount: 'Enter a whole number above zero.',
+    outages: {
+      metric: 'Outages', lowest: 'Shortest', highest: 'Longest', limit: 'Events',
+      recorded: 'Completed outages', date: 'Start', duration: 'Duration',
+      note: 'Only completed outages without gaps. Full duration is shown even across range boundaries. Ties show the latest start first.',
+      empty: 'No complete outages in this range yet.',
+    },
   },
   uk: {
     title: 'Рекорди', lowest: 'Найменше', highest: 'Найбільше', metric: 'Показник',
     solarCoverage: 'Покриття з сонця',
     note: 'Лише збережені дні, без сьогодні та дня запуску. Однакові значення: спочатку найновіший день.',
     empty: 'У цьому діапазоні ще немає збережених днів. Сьогодні та день запуску виключено.',
-    days: 'Днів', recorded: 'Збережено днів', date: 'Дата', invalidCount: 'Введіть ціле число більше нуля.',
+    limit: 'Днів', recorded: 'Збережено днів', date: 'Дата', invalidCount: 'Введіть ціле число більше нуля.',
+    outages: {
+      metric: 'Відключення', lowest: 'Найкоротші', highest: 'Найдовші', limit: 'Подій',
+      recorded: 'Завершені відключення', date: 'Початок', duration: 'Тривалість',
+      note: 'Лише завершені відключення без прогалин. Тривалість повна, навіть за межами діапазону. За рівності першою йде новіша подія.',
+      empty: 'У цьому діапазоні ще немає завершених відключень без прогалин.',
+    },
   },
 } as const
 
@@ -45,6 +60,8 @@ export function RecordsButton({ lang, onClick, disabled, isOpen }: RecordsButton
 interface RecordsModalProps {
   readonly rows: readonly MonthRow[]
   readonly options: DailyRecordsOptions
+  readonly gridDays: readonly GridHistoryDay[]
+  readonly gridBounds: DateBounds
   readonly lang: Lang
   readonly t: Readonly<Record<string, string>>
   readonly onClose: () => void
@@ -54,14 +71,21 @@ function dayKey(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
-export function RecordsModal({ rows, options, lang, t, onClose }: RecordsModalProps) {
+export function RecordsModal({ rows, options, gridDays, gridBounds, lang, t, onClose }: RecordsModalProps) {
   const content = copy[lang]
-  const [metric, setMetric] = useState<DailyRecordMetric>('production')
+  const [metric, setMetric] = useState<RecordsMetric>(() => !rows.length && gridDays.length ? 'outages' : 'production')
   const [direction, setDirection] = useState<'lowest' | 'highest'>('highest')
   const [limit, setLimit] = useState('10')
   const count = Number(limit)
   const validCount = Number.isInteger(count) && count > 0
-  const records = useMemo(() => dailyRecords(rows, { ...options, limit: validCount ? count : 10 }), [rows, options, count, validCount])
+  const recordLimit = validCount ? count : 10
+  const showOutages = metric === 'outages'
+  const mode = showOutages ? content.outages : content
+  const records = useMemo(() => dailyRecords(rows, { ...options, limit: recordLimit }), [rows, options, recordLimit])
+  const outageRecords = useMemo(
+    () => showOutages ? gridOutageRecords(gridDays, gridBounds, recordLimit) : undefined,
+    [showOutages, gridDays, gridBounds, recordLimit],
+  )
   const rootRef = useRef<HTMLElement>(null)
   const [returnFocus] = useState(() => typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
     ? document.activeElement : null)
@@ -100,8 +124,9 @@ export function RecordsModal({ rows, options, lang, t, onClose }: RecordsModalPr
   }, [])
 
   const number = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  const moneyNumber = new Intl.NumberFormat(lang === 'uk' ? 'uk-UA' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  const date = new Intl.DateTimeFormat(lang === 'uk' ? 'uk-UA' : 'en-US', { day: 'numeric', month: 'short', year: 'numeric' })
+  const locale = lang === 'uk' ? 'uk-UA' : 'en-US'
+  const moneyNumber = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const date = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short', year: 'numeric' })
   const currency: Currency = options.currency
   const labels: Record<DailyRecordMetric, string> = {
     production: t.production, consumption: t.consumed, import: t.import, export: t.export,
@@ -109,11 +134,34 @@ export function RecordsModal({ rows, options, lang, t, onClose }: RecordsModalPr
   }
   const unit = (record: DailyRecord) => record.unit === 'money' ? currency === 'USD' ? '$' : '₴'
     : record.unit === 'percent' ? '%' : lang === 'uk' ? 'кВт·г' : 'kWh'
-  const rangeStart = options.from ?? rows[0]?.date
-  const rangeEnd = options.to ?? rows.at(-1)?.date
+  const [from, to] = gridBounds
+  const rangeStart = showOutages ? from && new Date(`${from}T00:00:00`) : options.from ?? rows[0]?.date
+  const rangeEnd = showOutages ? to && new Date(`${to}T00:00:00`) : options.to ?? rows.at(-1)?.date
   const range = rangeStart && rangeEnd ? `${date.format(rangeStart)} – ${date.format(rangeEnd)}` : ''
-  const selected = records.metrics.find((record) => record.metric === metric)!
-  const values = direction === 'highest' ? selected.highestDays : selected.lowestDays
+  const selected = records.metrics.find((record) => record.metric === metric)
+  const recordedCount = outageRecords?.count ?? records.rows.length
+  const startedAt = new Intl.DateTimeFormat(locale, {
+    timeZone: 'Europe/Kyiv', day: 'numeric', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  })
+  const values = outageRecords
+    ? (direction === 'highest' ? outageRecords.longest : outageRecords.shortest).map((outage) => ({
+        key: outage.from,
+        dateTime: new Date(outage.from).toISOString(),
+        label: startedAt.format(outage.from),
+        value: formatGridDuration(outage.observedMs, lang),
+        unit: undefined,
+      }))
+    : selected
+      ? (direction === 'highest' ? selected.highestDays : selected.lowestDays).map((record) => {
+          const key = dayKey(record.date)
+          return {
+            key, dateTime: key, label: date.format(record.date),
+            value: (selected.unit === 'money' ? moneyNumber : number).format(record.value),
+            unit: unit(selected),
+          }
+        })
+      : []
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -133,15 +181,16 @@ export function RecordsModal({ rows, options, lang, t, onClose }: RecordsModalPr
             <label className="records-metric-field">
               <span>{content.metric}</span>
               <span className="records-select-wrap">
-                <select value={metric} aria-label={content.metric} onChange={(event) => setMetric(event.target.value as DailyRecordMetric)}>
+                <select value={metric} aria-label={content.metric} onChange={(event) => setMetric(event.target.value as RecordsMetric)}>
                   {records.metrics.map((record) => <option key={record.metric} value={record.metric}>{labels[record.metric]}</option>)}
+                  <option value="outages">{content.outages.metric}</option>
                 </select>
                 <ChevronDown size={16} aria-hidden="true" />
               </span>
             </label>
             <label className="records-count-field">
-              <span>{content.days}</span>
-              <input type="number" inputMode="numeric" min="1" step="1" value={limit} aria-label={content.days}
+              <span>{mode.limit}</span>
+              <input type="number" inputMode="numeric" min="1" step="1" value={limit} aria-label={mode.limit}
                 aria-invalid={!validCount} aria-describedby={!validCount ? 'records-count-error' : undefined}
                 onChange={(event) => setLimit(event.target.value)} />
             </label>
@@ -149,21 +198,21 @@ export function RecordsModal({ rows, options, lang, t, onClose }: RecordsModalPr
           <div className="records-order" role="group" aria-label={content.title}>
             {(['highest', 'lowest'] as const).map((value) => <button key={value} type="button"
               className={direction === value ? 'active' : undefined} aria-pressed={direction === value}
-              onClick={() => setDirection(value)}>{content[value]}</button>)}
+              onClick={() => setDirection(value)}>{mode[value]}</button>)}
           </div>
           {!validCount ? <p id="records-count-error" className="records-note" role="status">{content.invalidCount}</p> : null}
-          {records.rows.length ? (
+          {recordedCount ? (
             <>
-              <p className="records-count">{content.recorded}: {records.rows.length}</p>
+              <p className="records-count">{mode.recorded}: {recordedCount}</p>
               {validCount ? (
                 <div className="chart-inspector records-inspector">
-                  <table className="chart-inspector-table is-two-column records-table">
-                    <thead><tr><th scope="col">{content.date}</th><th scope="col">{t.value}</th></tr></thead>
+                  <table className={`chart-inspector-table is-two-column records-table${showOutages ? ' records-outage-table' : ''}`}>
+                    <thead><tr><th scope="col">{mode.date}</th><th scope="col">{showOutages ? content.outages.duration : t.value}</th></tr></thead>
                     <tbody>
                       {values.map((value) => (
-                        <tr key={dayKey(value.date)}>
-                          <th scope="row"><time dateTime={dayKey(value.date)}>{date.format(value.date)}</time></th>
-                          <td><span className="records-value">{(selected.unit === 'money' ? moneyNumber : number).format(value.value)}<span className="records-unit"> {unit(selected)}</span></span></td>
+                        <tr key={value.key}>
+                          <th scope="row"><time dateTime={value.dateTime}>{value.label}</time></th>
+                          <td><span className="records-value">{value.value}{value.unit ? <span className="records-unit"> {value.unit}</span> : null}</span></td>
                         </tr>
                       ))}
                       {!values.length ? <tr><td colSpan={2}>—</td></tr> : null}
@@ -173,7 +222,7 @@ export function RecordsModal({ rows, options, lang, t, onClose }: RecordsModalPr
               ) : null}
             </>
           ) : null}
-          <p id="records-note" className="records-note">{records.rows.length ? content.note : content.empty}</p>
+          <p id="records-note" className="records-note">{recordedCount ? mode.note : mode.empty}</p>
         </div>
       </section>
     </div>

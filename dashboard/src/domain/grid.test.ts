@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { calendarPeriods, combinedBounds, latestDailyMonthRange, resolveDailyRange } from './date-range'
-import { gridOutages, gridPeriodTotals } from './formulas'
+import { calendarPeriods, combinedBounds, elapsedKyivPeriodMs, latestDailyMonthRange, resolveDailyRange } from './date-range'
+import { gridOutageRecords, gridOutages, gridPeriodTotals, gridTimeShares } from './formulas'
 import type { GridHistoryDay, GridHistorySpan } from './types'
 
 function span(state: GridHistorySpan['state'], from: string, until: string, starts = false): GridHistorySpan {
@@ -35,6 +35,10 @@ describe('Grid history', () => {
       firstDate: '2026-11-30', lastDate: '2026-12-01', observedMs: 90 * minute,
       confirmedStart: true, partial: false, end: 'confirmed',
     }])
+    const records = gridOutageRecords(days, ['2026-12-01', '2026-12-01'])
+    expect(records.count).toBe(1)
+    expect(records.longest[0].observedMs).toBe(90 * minute)
+    expect(gridOutageRecords(days, ['2026-12-02', '2026-12-31']).count).toBe(0)
   })
 
   it.each([10, 11])('uses the whole unavailable window across midnight (%i minutes)', (gap) => {
@@ -57,6 +61,7 @@ describe('Grid history', () => {
       { confirmedStart: true, partial: true, observedMs: 45 * minute, end: 'unknown' },
       { confirmedStart: false, partial: true, observedMs: 9 * minute, end: 'confirmed' },
     ])
+    expect(gridOutageRecords(days, ['2026-12-12', '2026-12-13']).count).toBe(0)
   })
 
   it('keeps missing spans, different states across unavailable and a real brief outage distinct', () => {
@@ -74,6 +79,30 @@ describe('Grid history', () => {
       { observedMs: 500, confirmedStart: true, end: 'ongoing' },
     ])
     expect(gridPeriodTotals(days, ['2026-12-13'], false).total?.outageCount).toBe(1)
+    expect(gridOutageRecords(days, ['2026-12-13', '2026-12-13'])).toEqual({ count: 0, longest: [], shortest: [] })
+  })
+
+  it('ranks exact durations both ways, limits results, and prefers the latest start on ties', () => {
+    const date = '2026-12-13'
+    const timestamp = (time: string) => `${date}T${time}Z`
+    const days = [day(date,
+      span('on', timestamp('10:00:00'), timestamp('10:01:00')),
+      span('off', timestamp('10:01:00'), timestamp('10:01:30'), true),
+      span('on', timestamp('10:01:30'), timestamp('11:00:00')),
+      span('off', timestamp('11:00:00'), timestamp('11:30:00'), true),
+      span('on', timestamp('11:30:00'), timestamp('12:00:00')),
+      span('off', timestamp('12:00:00'), timestamp('12:00:30'), true),
+      span('on', timestamp('12:00:30'), timestamp('13:00:00')),
+      span('off', timestamp('13:00:00'), timestamp('13:29:55'), true),
+      span('on', timestamp('13:29:55'), timestamp('14:00:00')),
+      span('off', timestamp('14:00:00'), timestamp('14:30:00'), true),
+      span('on', timestamp('14:30:00'), timestamp('15:00:00')),
+    )]
+    const records = gridOutageRecords(days, [date, date], 2)
+    const starts = (...times: string[]) => times.map((time) => Date.parse(timestamp(time)))
+    expect(records.count).toBe(5)
+    expect(records.longest.map((record) => record.from)).toEqual(starts('14:00:00', '11:00:00'))
+    expect(records.shortest.map((record) => record.from)).toEqual(starts('12:00:00', '10:01:00'))
   })
 
   it('leaves unobserved dates blank but keeps a measured zero for offline time', () => {
@@ -103,5 +132,36 @@ describe('Grid-aware date ranges', () => {
     expect(calendarPeriods(explicit, 'daily')).toEqual(['2026-11-30'])
     expect(resolveDailyRange('7d', '', '', combinedBounds(['2026-12-02', '2026-12-09'], grid)))
       .toEqual(['2026-12-07', '2026-12-13'])
+  })
+})
+
+describe('Grid time shares', () => {
+  const asOf = Date.parse('2026-12-14T10:00:00Z')
+
+  it('uses elapsed time, including gaps and unobserved days', () => {
+    const bounds = ['2026-12-12', '2026-12-14'] as const
+    expect(elapsedKyivPeriodMs(bounds, 'daily', asOf)).toBe(60 * hour)
+    expect(gridTimeShares({ onMs: 36 * hour, offMs: 12 * hour, outageCount: 1 }, bounds, 'daily', asOf))
+      .toEqual({ on: 60, off: 20 })
+  })
+
+  it('uses whole past months and stops the current month at the snapshot viewing time', () => {
+    expect(elapsedKyivPeriodMs(['2026-11', '2026-11'], 'monthly', asOf)).toBe(720 * hour)
+    expect(elapsedKyivPeriodMs(['2026-12', '2026-12'], 'monthly', asOf)).toBe(324 * hour)
+    expect(elapsedKyivPeriodMs(['2026-11', '2026-12'], 'monthly', asOf)).toBe(1044 * hour)
+  })
+
+  it('uses Kyiv 23-hour and 25-hour days on DST transitions', () => {
+    expect(elapsedKyivPeriodMs(['2026-03-29', '2026-03-29'], 'daily', asOf)).toBe(23 * hour)
+    expect(elapsedKyivPeriodMs(['2026-10-25', '2026-10-25'], 'daily', asOf)).toBe(25 * hour)
+    expect(elapsedKyivPeriodMs(['2026-10', '2026-10'], 'monthly', asOf)).toBe(745 * hour)
+  })
+
+  it('distinguishes measured zero from missing observations or a future period', () => {
+    const bounds = ['2026-12-12', '2026-12-12'] as const
+    const measured = { onMs: 24 * hour, offMs: 0, outageCount: 0 }
+    expect(gridTimeShares(measured, bounds, 'daily', asOf)).toEqual({ on: 100, off: 0 })
+    expect(gridTimeShares(undefined, bounds, 'daily', asOf)).toBeUndefined()
+    expect(gridTimeShares(measured, ['2026-12-15', '2026-12-15'], 'daily', asOf)).toBeUndefined()
   })
 })

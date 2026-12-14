@@ -1715,18 +1715,11 @@ h2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas:
-      "finance finance"
-      "production losses"
-      "consumption import";
-    gap: 18px;
-    margin-bottom: 18px;
-  }
-
-  .dashboard-charts:has(.dashboard-chart-grid) {
-    grid-template-areas:
       "finance production"
       "consumption import"
       "losses grid-state";
+    gap: 18px;
+    margin-bottom: 18px;
   }
 
   .dashboard-charts > .chart-grid {
@@ -1735,20 +1728,6 @@ h2 {
 
   .dashboard-chart-finance {
     grid-area: finance;
-  }
-
-  .dashboard-charts:not(:has(.dashboard-chart-grid)) .dashboard-chart-finance {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-content: start;
-    align-items: start;
-    column-gap: 18px;
-  }
-
-  .dashboard-charts:not(:has(.dashboard-chart-grid)) .dashboard-chart-finance > :not(.chart-inspector) {
-    grid-column: 1 / -1;
-    width: 100%;
-    min-width: 0;
   }
 
   .dashboard-chart-production {
@@ -1772,12 +1751,12 @@ h2 {
   }
 }
 
-.dashboard-chart-grid .chart-inspector-table.is-two-column .chart-inspector-label-column {
-  width: 50%;
+.dashboard-chart-grid .chart-inspector-table thead th:first-child {
+  width: 44%;
 }
 
-.dashboard-chart-grid .chart-inspector-table.is-two-column .chart-inspector-value-column {
-  width: 50%;
+.dashboard-chart-grid .chart-inspector-table thead th:nth-child(2) {
+  width: 33%;
 }
 
 .chart-panel {
@@ -2476,6 +2455,10 @@ h2 {
 }
 
 @media (max-width: 820px) {
+  .dashboard-chart-grid .chart-inspector-table :is(thead th:not(:first-child), tbody th, tbody td) {
+    padding-inline: 6px;
+  }
+
   :is(.dashboard-chart-production, .dashboard-chart-consumption, .dashboard-chart-import, .dashboard-chart-losses) .chart-inspector {
     container-type: inline-size;
     /* Resolve the share as a length before fixed table layout. */
@@ -2740,6 +2723,10 @@ h2 {
 
 .records-table th:first-child {
   width: 44%;
+}
+
+.records-outage-table th:first-child {
+  width: 60%;
 }
 
 .records-table tbody :is(th, td) {
@@ -4556,15 +4543,58 @@ h2 {
   text-align: right;
 }
 
-.price-comparison-table.grid-outage-table :is(th, td):not(:last-child) {
-  padding-right: 8px;
-  text-align: left;
+.grid-outage-days {
+  display: grid;
+  gap: 12px;
 }
 
-.grid-outage-table small {
-  display: block;
+.grid-outage-day + .grid-outage-day {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.grid-outage-day h3 {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.grid-outage-events {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.grid-outage-events li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(40%);
+  align-items: baseline;
+  column-gap: 12px;
+}
+
+.grid-outage-duration {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.grid-outage-status,
+.grid-outage-note {
   color: var(--muted);
-  font-weight: 500;
+}
+
+.grid-outage-note {
+  grid-column: 1 / -1;
+  font-size: var(--fs-xs);
+}
+
+.info-modal-body p.grid-outage-footnote {
+  font-size: var(--fs-xs);
 }
 
 .utility-comparison-table th,

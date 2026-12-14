@@ -43,6 +43,7 @@ import {
   greenTariffReceiptReconciliation,
   gridOutages,
   gridPeriodTotals,
+  gridTimeShares,
   importCostBreakdown,
   investmentUsdRateForDate,
   monthlyPaceEstimate,
@@ -56,13 +57,14 @@ import {
   solarCoveragePercent,
   totalInvestmentMoney,
   type EnergyByZone,
-  type GridOutage,
   type GridTotals,
   type ImportCostBreakdown,
 } from "./domain/formulas";
 import type { DataState, GridHistoryDay, LoadedData, MonthRow, PlantComparison, PlantSpending, ProductionProjection, PvField, Tariff } from "./domain/types";
+import { GridOutageDetails } from "./GridOutageDetails";
 import { PdfPreview } from "./PdfPreview";
 import { RecordsButton, RecordsModal } from "./Records";
+import { formatGridDuration } from "./format-grid-duration";
 import {
   EMPTY_CALCULATION_LINK_STATE,
   activeCalculationLink,
@@ -206,6 +208,7 @@ interface PortalCopy {
 }
 
 const COMMERCIAL_PERIOD_END_DATE = new Date("2030-01-01T00:00:00");
+const EMPTY_GRID_DAYS: readonly GridHistoryDay[] = [];
 
 const i18n = {
   en: {
@@ -218,14 +221,9 @@ const i18n = {
     value: "Value",
     gridOn: "On-grid",
     gridOff: "Off-grid",
+    gridTimeShare: "Time %",
     gridOutages: "Outages",
-    gridStarted: "Start",
-    gridEnded: "End",
-    gridObserved: "Observed duration",
-    gridOngoing: "Ongoing",
-    gridPartial: "Incomplete",
-    gridNoOutages: "No outages observed in this period.",
-    gridCountNote: "Only observed starts are counted. Unknown time is excluded from duration.",
+    gridNoData: "No grid observations yet.",
     performance: "Performance",
     monthlyRoiPerformanceTitle: "Selected month's ROI: savings ÷ investment through that month.",
     monthlyPaymentPerformanceTitle: "Selected month's payment ÷ selected month's savings.",
@@ -567,14 +565,9 @@ const i18n = {
     value: "Значення",
     gridOn: "З мережею",
     gridOff: "Без мережі",
+    gridTimeShare: "% часу",
     gridOutages: "Відключення",
-    gridStarted: "Початок",
-    gridEnded: "Кінець",
-    gridObserved: "Зафіксована тривалість",
-    gridOngoing: "Триває",
-    gridPartial: "Неповні дані",
-    gridNoOutages: "За цей період відключень не зафіксовано.",
-    gridCountNote: "Рахуємо лише зафіксовані початки. Прогалини не додаємо до тривалості.",
+    gridNoData: "Даних про мережу ще немає.",
     performance: "Показник",
     monthlyRoiPerformanceTitle: "ПІ вибраного місяця: заощадження ÷ інвестиції станом на цей місяць.",
     monthlyPaymentPerformanceTitle: "Виплата за вибраний місяць ÷ заощадження за вибраний місяць.",
@@ -2152,9 +2145,9 @@ function App({
     setPortalPlantSelectorOpen(false);
     window.requestAnimationFrame(() => portalPlantSelectorButtonRef.current?.focus());
   }, []);
-  const gridDays = dataState.gridDays;
-  const gridFirst = gridDays?.[0]?.date ?? "";
-  const gridLast = gridDays?.at(-1)?.date ?? "";
+  const gridDays = dataState.gridDays ?? EMPTY_GRID_DAYS;
+  const gridFirst = gridDays[0]?.date ?? "";
+  const gridLast = gridDays.at(-1)?.date ?? "";
   const dailyDateBounds = useMemo(() => {
     const first = dataState.dailyRows[0];
     const last = dataState.dailyRows.at(-1);
@@ -3463,9 +3456,9 @@ function App({
             <DailyDashboard
               rows={dailyRows}
               allRows={dataState.dailyRows}
-              gridPanel={gridDays?.length ? (
-                <GridStatePanel days={gridDays} bounds={selectedDailyBounds} period="daily" onInfo={openGridInfo} />
-              ) : undefined}
+              gridDays={gridDays}
+              gridBounds={selectedDailyBounds}
+              onGridInfo={openGridInfo}
               firstDay={firstDay}
               secondDay={secondDay}
               setFirstDay={setFirstDay}
@@ -3850,9 +3843,9 @@ function App({
           >
             {showPlaceholders ? <ChartSkeleton variant="stacked" inspectorItemCount={3} inspectorProjectionToggle /> : <LossesMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
           </ChartPanel>
-          {!showPlaceholders && gridDays?.length ? (
+          {showPlaceholders ? <GridStatePanelSkeleton /> : (
             <GridStatePanel days={gridDays} bounds={selectedMonthBounds} period="monthly" onInfo={openGridInfo} />
-          ) : null}
+          )}
         </section>
         </div>
 
@@ -3923,15 +3916,18 @@ function App({
           );
         })()}
         {recordsPeriod ? (() => {
-          const hasMonthRange = recordsPeriod === "monthly" && range === "range" && rangeFromMonth && rangeToMonth;
-          const [fromMonth, toMonth] = rangeFromMonth <= rangeToMonth
-            ? [rangeFromMonth, rangeToMonth] : [rangeToMonth, rangeFromMonth];
+          const monthly = recordsPeriod === "monthly";
+          const hasMonthRange = monthly && range === "range" && rangeFromMonth && rangeToMonth;
+          const [fromMonth, toMonth] = selectedMonthBounds;
           const from = hasMonthRange ? new Date(`${fromMonth}-01T00:00:00`) : undefined;
           const toStart = hasMonthRange ? new Date(`${toMonth}-01T00:00:00`) : undefined;
           const to = toStart ? new Date(toStart.getFullYear(), toStart.getMonth() + 1, 0) : undefined;
+          const gridBounds: DateBounds = from && to ? [dateKey(from), dateKey(to)]
+            : monthly ? dailyDateBounds : selectedDailyBounds;
           return <RecordsModal
-            rows={recordsPeriod === "monthly" ? dataState.dailyRows : dailyRows}
+            rows={monthly ? dataState.dailyRows : dailyRows}
             options={{ today: new Date(), launchDate: dataState.launchDate, from, to, currency }}
+            gridDays={gridDays} gridBounds={gridBounds}
             lang={lang} t={t} onClose={() => setRecordsPeriod(null)}
           />;
         })() : null}
@@ -5229,6 +5225,7 @@ function MonthlyPageSkeletonTail() {
       </section>
       <section className="chart-grid">
         <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorProjectionToggle totalSummaryItemCount={3} />
+        <GridStatePanelSkeleton />
       </section>
       </div>
       <section id="data" className="data-section">
@@ -5256,6 +5253,7 @@ function DailyPageSkeleton() {
         <ChartPanelSkeleton className="dashboard-chart-consumption" chartSkeletonVariant="paired" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />
         <ChartPanelSkeleton className="dashboard-chart-import" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
         <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
+        <GridStatePanelSkeleton />
       </section>
       </div>
       <section id="data" className="data-section">
@@ -5269,6 +5267,10 @@ function DailyPageSkeleton() {
       </section>
     </>
   );
+}
+
+function GridStatePanelSkeleton() {
+  return <ChartPanelSkeleton className="dashboard-chart-grid" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />;
 }
 
 function PeriodActionsSkeleton() {
@@ -7779,48 +7781,12 @@ function energyMixSelections(
   return { inspectors, estimatedByMonth }
 }
 
-function GridOutageDetails({ outages, lang }: { readonly outages: readonly GridOutage[]; readonly lang: Lang }) {
-  const t = i18n[lang];
-  const dateTime = new Intl.DateTimeFormat(lang === "uk" ? "uk-UA" : "en-GB", {
-    timeZone: "Europe/Kyiv", day: "2-digit", month: "2-digit", year: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  });
-  const durationLabel = (ms: number) => {
-    const seconds = Math.floor(ms / 1000);
-    const values = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
-    const units = lang === "uk" ? ["год", "хв", "с"] : ["h", "min", "s"];
-    return values.map((value, index) => value ? `${value} ${units[index]}` : "").filter(Boolean).join(" ") || `<1 ${units[2]}`;
-  };
-  return (
-    <div className="info-stack">
-      {outages.length ? (
-        <table className="price-comparison-table grid-outage-table">
-          <thead><tr>
-            <th scope="col">{t.gridStarted}</th>
-            <th scope="col">{t.gridEnded}</th>
-            <th scope="col">{t.gridObserved}</th>
-          </tr></thead>
-          <tbody>
-            {[...outages].reverse().map((outage) => (
-              <tr key={outage.from}>
-                <td>{!outage.confirmedStart && "≤ "}{dateTime.format(outage.from)}</td>
-                <td>{outage.end === "ongoing" ? t.gridOngoing : `${outage.end === "unknown" ? "≥ " : ""}${dateTime.format(outage.until)}`}</td>
-                <td>{durationLabel(outage.observedMs)}{outage.partial && <small>{t.gridPartial}</small>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      ) : <p>{t.gridNoOutages}</p>}
-      <p>{t.gridCountNote}</p>
-    </div>
-  );
-}
-
-function GridStatePanel({ days, bounds, period, onInfo }: {
+function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
   readonly days: readonly GridHistoryDay[];
   readonly bounds: DateBounds;
   readonly period: "monthly" | "daily";
   readonly onInfo: (title: string, body: React.ReactNode) => void;
+  readonly headerActions?: React.ReactNode;
 }) {
   const lang = useLanguage();
   const t = i18n[lang];
@@ -7831,13 +7797,13 @@ function GridStatePanel({ days, bounds, period, onInfo }: {
   const display = useMemo(() => isMobile ? [...periods].reverse() : periods, [isMobile, periods]);
   const latestKey = periods.at(-1)?.key;
   const hourMs = 3_600_000;
-  const unit = lang === "uk" ? "год" : "h";
   const { inspectors, totalSummary } = useMemo(() => {
-    const formatter = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
-    const hours = (ms: number | undefined) => ms === undefined ? "—"
-      : `${ms > 0 && ms < hourMs / 100 ? "<0.01" : formatter.format(ms / hourMs)} ${unit}`;
+    const asOf = Date.now();
+    const shareLabel = (percent: number | undefined) => percent === undefined ? "—"
+      : percent > 0 && percent < 0.01 ? "<0.01%" : `${formatNumber(percent, 2)}%`;
     const label = (key: string) => monthly ? `${key.slice(5)}.${key.slice(0, 4)}` : formatDayLabel(new Date(`${key}T00:00:00`), lang);
     const inspector = (title: string, value: GridTotals | undefined, [from, to]: DateBounds): ChartInspectorSelection => {
+      const shares = gridTimeShares(value, [from, to], period, asOf);
       const infoLabel = `${t.gridOutages} · ${title}`;
       const infoAction = value ? () => {
         const length = monthly ? 7 : 10;
@@ -7845,19 +7811,19 @@ function GridStatePanel({ days, bounds, period, onInfo }: {
         onInfo(infoLabel, <GridOutageDetails outages={outages} lang={lang} />);
       } : undefined;
       return {
-        month: title, columns: [t.value], infoLabel, infoAction,
+        month: title, columns: [t.value, t.gridTimeShare], infoLabel, infoAction,
         items: [
-          { label: t.gridOn, color: colors.green, value: hours(value?.onMs) },
-          { label: t.gridOff, color: colors.rose, value: hours(value?.offMs) },
-          { label: t.gridOutages, color: colors.ink, value: value?.outageCount ?? "—" },
-        ].map((item) => ({ ...item, cells: [item.value] })),
+          { label: t.gridOn, color: colors.green, value: formatGridDuration(value?.onMs, lang, "minute"), share: shareLabel(shares?.on) },
+          { label: t.gridOff, color: colors.rose, value: formatGridDuration(value?.offMs, lang, "minute"), share: shareLabel(shares?.off) },
+          { label: t.gridOutages, color: colors.ink, value: value?.outageCount ?? "—", share: "" },
+        ].map(({ share, ...item }) => ({ ...item, cells: [item.value, share] })),
       };
     };
     return {
       inspectors: new Map(periods.map(({ key, totals }) => [key, inspector(label(key), totals, [key, key])])),
       totalSummary: inspector(t.totals, total, bounds),
     };
-  }, [bounds, days, lang, monthly, onInfo, periods, t, total, unit]);
+  }, [bounds, days, lang, monthly, onInfo, period, periods, t, total]);
   const { selection, selectedKey, target } = useChartInspector(inspectors, latestKey);
   const [scrollRef, viewportWidth] = useDesktopChartEndScroll(isMobile, true, periods.length, periods[0]?.key, latestKey);
   const height = 300;
@@ -7870,9 +7836,9 @@ function GridStatePanel({ days, bounds, period, onInfo }: {
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((tick) => max * tick);
   const bar = STACKED_CHART_BAR_WIDTH;
   return (
-    <ChartPanel className="dashboard-chart-grid" title={t.gridOutages} legend={[]} totalSummary={totalSummary}>
+    <ChartPanel className="dashboard-chart-grid" title={t.gridOutages} legend={[]} totalSummary={totalSummary} headerActions={headerActions}>
       <div className="fixed-axis-chart-wrap">
-        <FixedChartAxis ticks={ticks} topForValue={(value) => 100 - (value / max) * 100} formatValue={(value) => `${value} ${unit}`} />
+        <FixedChartAxis ticks={ticks} topForValue={(value) => 100 - (value / max) * 100} />
         <div className={chartScrollClassName(periods.length, true)} ref={scrollRef}>
           <svg className="chart" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={t.gridOutages} style={{ width, maxWidth: "none" }}>
             <Grid width={width} height={height} pad={pad} max={max} />
@@ -7893,7 +7859,7 @@ function GridStatePanel({ days, bounds, period, onInfo }: {
           </svg>
         </div>
       </div>
-      <ChartInspector selection={selection} hint={t.tapBar} />
+      <ChartInspector selection={selection} hint={total ? t.tapBar : t.gridNoData} />
     </ChartPanel>
   );
 }
@@ -8240,7 +8206,9 @@ function Grid({
 function DailyDashboard({
   rows,
   allRows,
-  gridPanel,
+  gridDays,
+  gridBounds,
+  onGridInfo,
   firstDay,
   secondDay,
   setFirstDay,
@@ -8272,7 +8240,9 @@ function DailyDashboard({
 }: {
   readonly rows: readonly MonthRow[];
   readonly allRows: readonly MonthRow[];
-  readonly gridPanel?: React.ReactNode;
+  readonly gridDays: readonly GridHistoryDay[];
+  readonly gridBounds: DateBounds;
+  readonly onGridInfo: (title: string, body: React.ReactNode) => void;
   readonly firstDay: string;
   readonly secondDay: string;
   readonly setFirstDay: React.Dispatch<React.SetStateAction<string>>;
@@ -8341,12 +8311,18 @@ function DailyDashboard({
     () => sumRowsFromUah(selectedRows, (row) => row.electricitySavings, currency),
     [currency, selectedRows],
   );
+  const gridPanel = <GridStatePanel days={gridDays} bounds={gridBounds} period="daily" onInfo={onGridInfo}
+    headerActions={!allRows.length && gridDays.length > 0
+      ? <RecordsButton lang={lang} onClick={onRecordsOpen} isOpen={isRecordsOpen} /> : undefined} />;
   if (!allRows.length) {
-    if (gridPanel) return gridPanel;
+    if (gridDays.length) return gridPanel;
     return (
-      <div className="notice">
-        <strong>{t.noDailyData}</strong>
-      </div>
+      <>
+        <div className="notice">
+          <strong>{t.noDailyData}</strong>
+        </div>
+        {gridPanel}
+      </>
     );
   }
 

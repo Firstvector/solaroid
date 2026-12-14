@@ -310,11 +310,13 @@ When a projection is available, the month table has a Value/Projected switch in 
 
 On mobile, Solaroid uses a compact icon-only bottom navigation ordered as Refresh, Overview, Comparison, and Settings. Portal mode adds Sign out before Refresh and, when multiple plants are assigned, a plant selector immediately after Sign out. Its surface is white in HA mode, and framed HA dashboards leave safe-area spacing to Home Assistant; standalone and portal views retain their own bottom inset. Overview keeps the Monthly/Daily and range controls at the top of its content. Settings opens a bottom sheet for language and currency. The ROI recovery block exposes compact Forecast and Breakdown actions for its existing detail popups. On desktop, the conditional portal plant selector sits immediately before Sign out. It opens a content-width-constrained searchable dropdown over a dimmed portal backdrop; arrow keys, Home/End, Enter, and Escape are supported. During plant loading the dropdown and backdrop remain visible, controls are disabled, and the selected row shows progress.
 
-### Daily records
+### Records
 
 `Records` (`Рекорди`) beside the Monthly and Daily tables' Compare action opens ranked daily values for production, consumption, import, export, inverter losses, solar coverage, and ROI. Monthly mode uses the selected months; Daily mode uses the selected day range. The trigger is not shown in plant comparison. Select a metric, Highest/Lowest, and the number of days (10 by default). One compact date/value table keeps the list readable on mobile; each number includes its unit and dates use localized short month names, such as `Aug 21, 2026`. Records are read-only and have no comparison controls. Both triggers remain visible but disabled in their loading skeletons.
 
 Records use the same actual daily rows as the Daily view, including its existing utility-meter redistribution where applicable, not monthly What-if scenarios or projections. Today and the potentially partial launch day are excluded. Missing days are not filled with zero; recorded zero values remain eligible. Missing loss splits and undefined solar coverage (zero consumption) have no record. Equal values list the latest day first. These are extrema among recorded days, not a claim of complete daily snapshot coverage. ROI follows the selected currency using each row's rate; missing USD conversions are not treated as zero. No extra fetch or plant-to-plant record comparison is added.
+
+Choose **Outages** to rank the longest or shortest events from the same selected range, with the same adjustable limit. Only outages with a confirmed start and end and no observation gaps qualify, including completed events from today. Events that cross midnight or overlap a range boundary keep their full duration and appear once. Ties show the latest start first. Starts use Kyiv time. Durations have explicit units, such as `46 s` or `1 h 30 m`. The chart tables round totals of at least a minute to the nearest minute.
 
 ### In-product guide
 
@@ -784,7 +786,7 @@ monetary:
 
 The addon posts on the existing anchored 20-minute schedule. Each shot reads Home Assistant and utility-meter values once, builds one payload, and sends it up to three times when the request fails with a connection/timeout error, HTTP `408`/`429`, or any `5xx`. Request timeouts increase by attempt: 30 seconds, 60 seconds, then 90 seconds. The two retry delays are approximately 20 and 70 seconds with bounded jitter. Every attempt reuses the identical payload, which is safe because the telemetry writes are idempotent upserts or updates. Ordinary `4xx` responses are not retried. A recovered retry is logged without creating a Home Assistant notification; notifications are sent only after the retry budget is exhausted.
 
-### Optional grid state
+### Outages
 
 Create one template binary sensor with an entity ID matching `binary_sensor.*_grid_availability`. Replace the three phase entity IDs below and the `inverter` prefix if needed. If Home Assistant assigned a different entity ID, rename it so it ends with `_grid_availability`. Keep the sensor in [Recorder](https://www.home-assistant.io/integrations/recorder/), then restart the add-on. No add-on settings need to change. If the entity lookup fails, the add-on retries on the next ingest shot. A successful lookup with zero or multiple matches leaves tracking off until restart; multiple matches log a warning.
 
@@ -809,11 +811,15 @@ template:
 
 Any known `0 V` phase means the grid is off. All three phases must have voltage to report on. Other combinations are unavailable. Tracking starts at the sensor's first recorded state. A sample only counts as an outage start when Recorder shows `on` immediately followed by `off`. Unavailable time counts toward neither state. Up to 10 minutes of explicit unavailability between two `off` states stays one incomplete outage. Longer or unrecorded gaps are not joined. The chart splits measured hours at Kyiv midnight; the outage list retains the full event, including when it crosses the selected range. The count only includes confirmed starts inside the range.
 
+The outage popup groups entries by their Kyiv start date. Each row shows the time range and observed duration, with seconds for events under a minute. Overnight events include the end date in the same row. Ongoing and uncertain events are labeled.
+
+Both Outages chart tables show on-grid and off-grid time as a share of the elapsed Kyiv calendar time in the selected bar or range. The current day or month stops at the dashboard's current time. Gaps are part of elapsed time but belong to neither state, so the two percentages may add up to less than 100%. Outage counts have no percentage.
+
 The [history API](https://contributors.home-assistant.io/core/internals/rest-api/#get-apihistoryperiodtimestamp) rereads yesterday and today until one minute before the shot. Startup and missed syncs reread retained history. Data already purged by Recorder cannot be recovered unless it had been sent to Supabase. There is no local queue. A gap can only be identified from the data Recorder makes available; a shutdown that leaves no state change in history cannot be reconstructed.
 
 Grid history is part of the same telemetry POST as `today` and `thisMonth`. A Recorder failure skips the optional `gridHistory` field; an Edge validation or write failure returns `gridStored: false` without failing energy ingestion. The `plant_grid_history` table stores UTC spans by Kyiv calendar date and atomically replaces only the reread window. Retried and older snapshots do not overwrite newer data. Full reads return `gridDays` for any authorized plant. Comparisons skip it with `gridHistory=0`; granularity reads never include it. This does not grant access to spendings or documents.
 
-Without an Outages chart, desktop keeps Finance full width, then pairs Production with Losses and Consumption with Import. With Outages, desktop pairs Finance with Production, Consumption with Import, and Losses with Outages. Mobile uses one chart per row in this order: Finance, Production, Consumption, Import, Losses, then Outages if available.
+Monthly and daily dashboards include Outages even before observations arrive. Missing observations appear as gaps, not zero outages. Desktop pairs Finance with Production, Consumption with Import, and Losses with Outages. Mobile stacks the six charts in that order. The loading skeleton uses the same layout.
 
 During the first three days of a month, the addon expects the previous month's completed utility reading. Complete active automated readings dated within the final three calendar days count as month-end readings. If they are not published yet, the addon preserves the last complete payload and retries on the normal utility-meter interval without creating a fetch-failure notification.
 

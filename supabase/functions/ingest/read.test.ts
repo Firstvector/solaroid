@@ -1,4 +1,5 @@
-import type { SupabaseClient } from './client.ts'
+import { deepStrictEqual } from 'node:assert/strict'
+import { SupabaseClient } from './client.ts'
 import { ForbiddenError } from './errors.ts'
 import { read } from './read.ts'
 
@@ -124,6 +125,40 @@ Deno.test('read lists assigned plant ids for portal auth', async () => {
   }
   if (!('plants' in data) || JSON.stringify(data.plants) !== JSON.stringify([{ id: 'bondas' }, { id: 'levched' }])) {
     throw new Error('portal plant list should expose ids only')
+  }
+})
+
+Deno.test('only full own-plant reads request grid history; an unavailable grid RPC does not fail the read', async () => {
+  const originalFetch = globalThis.fetch
+  const gridReads: unknown[] = []
+  const gridDays = [{ date: '2026-12-13', spans: [], observedUntil: '2026-12-13T16:00:00Z' }]
+  let failGridRead = false
+  globalThis.fetch = (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    const table = url.pathname.split('/').at(-1)
+    if (table === 'get_grid_history') {
+      gridReads.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(failGridRead ? Response.json({ code: 'fixture', message: 'Missing RPC' }, { status: 404 }) : Response.json(gridDays))
+    }
+    return Promise.resolve(Response.json(table === 'plants'
+      ? { id: url.searchParams.get('id')?.slice(3), launch_date: '2026-01-01' }
+      : []))
+  }
+  try {
+    const client = new SupabaseClient()
+    const request = (params = '') => new Request(`https://example.test/ingest${params}`)
+    const own = await read(request(), token, client)
+    deepStrictEqual('gridDays' in own && own.gridDays, gridDays)
+    for (const params of ['?plant=levched&gridDays=1', '?granularity=2026-12-13']) {
+      deepStrictEqual('gridDays' in await read(request(params), token, client), false)
+    }
+    deepStrictEqual(gridReads, [{ p_plant_id: 'bondas' }])
+    failGridRead = true
+    const degraded = await read(request(), token, client)
+    deepStrictEqual('gridDays' in degraded, false)
+    deepStrictEqual('days' in degraded && degraded.days, [])
+  } finally {
+    globalThis.fetch = originalFetch
   }
 })
 

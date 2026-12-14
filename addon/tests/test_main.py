@@ -1,16 +1,18 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, UTC
 
 import pytest
 import requests
 
-from solaroid import solaroid as solaroid_client
+from solaroid import main as addon_main, solaroid as solaroid_client
 from solaroid.config import (
     DtekConfig,
     NotificationsConfig,
     SolaroidConfig,
     load_config,
 )
+from solaroid.grid import GridHistory
+from solaroid.ha import HomeAssistantError
 from solaroid.main import (
     UTILITY_METER_FAILURE_NOTIFICATION_ID,
     daily_ingest_slots,
@@ -61,6 +63,95 @@ class FakeDtek(UtilityMeter):
             raise self._error
 
         return self._result
+
+
+@pytest.mark.parametrize("entities", [
+    [],
+    ["binary_sensor.deye_grid_availability"],
+    ["binary_sensor.deye_grid_availability", "binary_sensor.solis_grid_availability"],
+])
+def test_entity_lookup_failure_is_retried_until_a_successful_lookup(monkeypatch, entities):
+    shots = []
+    attempts = 0
+
+    def lookup():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise HomeAssistantError("Home Assistant is still starting")
+        assert attempts == 2, "A successful lookup must not be repeated"
+        return entities
+
+    def sleep(_seconds):
+        if len(shots) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr("solaroid.grid.get_entity_ids", lookup)
+    monkeypatch.setattr(addon_main, "load_config", config)
+    monkeypatch.setattr(addon_main, "get_dashboard_port", lambda: 8099)
+    monkeypatch.setattr(addon_main, "start_dashboard_server", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(addon_main, "get_instance_name", lambda: INSTANCE_NAME)
+    monkeypatch.setattr(addon_main, "run_with_ingest_failure_notification", lambda *_args, grid, **_kwargs: shots.append(grid))
+    monkeypatch.setattr(addon_main.time, "sleep", sleep)
+
+    with pytest.raises(KeyboardInterrupt):
+        addon_main.main()
+
+    assert attempts == 2
+    assert shots[0] is None and shots[1] is shots[2]
+    assert (shots[1].entity_id if shots[1] else None) == (entities[0] if len(entities) == 1 else None)
+
+
+def test_grid_snapshot_shares_energy_post_and_failed_ack_requests_backfill(monkeypatch):
+    def history(_entity, _start, end, *, include_initial):
+        return [{"state": "off", "last_changed": (end - timedelta(hours=1)).isoformat()}]
+
+    monkeypatch.setattr("solaroid.grid.get_state_history", history)
+    grid = GridHistory("binary_sensor.fixture_grid_availability")
+    posts = []
+
+    def post(_url, _token, payload):
+        posts.append(payload)
+        return {"ok": True, "gridStored": len(posts) == 1}
+
+    for expected_ack in (True, False):
+        run_once(FakeDtek(), config(), read_state=lambda _: 10, post=post, grid=grid, instance_name=INSTANCE_NAME)
+        assert (grid.last_stored_at is not None) is expected_ack
+    assert len(posts) == 2
+    assert all("thisMonth" in payload and "gridHistory" in payload for payload in posts)
+
+
+def test_recorder_failure_does_not_prevent_energy_post(monkeypatch):
+    def fail(*args, **kwargs):
+        raise HomeAssistantError("Recorder is down")
+
+    monkeypatch.setattr("solaroid.grid.get_state_history", fail)
+    posts = []
+
+    def post(_url, _token, payload):
+        posts.append(payload)
+        return {"ok": True}
+
+    grid = GridHistory("binary_sensor.fixture_grid_availability")
+    run_once(FakeDtek(), config(), read_state=lambda _: 10, post=post, grid=grid, instance_name=INSTANCE_NAME)
+    assert len(posts) == 1 and "thisMonth" in posts[0] and "gridHistory" not in posts[0]
+    assert grid.last_stored_at is None
+
+
+def test_failed_energy_read_does_not_send_grid_separately(monkeypatch):
+    def fail_energy(_entity_id):
+        raise HomeAssistantError("Energy sensor unavailable")
+
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Failed energy shot must not read or send grid history")
+
+    monkeypatch.setattr("solaroid.grid.get_state_history", unexpected_call)
+    grid = GridHistory("binary_sensor.fixture_grid_availability", last_stored_at=datetime.now(UTC))
+    assert not run_with_ingest_failure_notification(
+        FakeDtek(), config(), read_state=fail_energy, post=unexpected_call,
+        service_call=lambda _service, _data: None, grid=grid, instance_name=INSTANCE_NAME,
+    )
+    assert grid.last_stored_at is None
 
 
 def test_first_failure_notifies_and_posts_without_utility() -> None:
@@ -313,10 +404,11 @@ def test_next_slot_after_final_shot_is_next_day_001950() -> None:
     assert next_ingest_slot(datetime(2026, 6, 21, 23, 59, 51)) == datetime(2026, 6, 22, 0, 19, 50)
 
 
-def test_loads_without_top_level_interval_minutes(tmp_path) -> None:
+def test_loads_legacy_addon_options(tmp_path) -> None:
     options = {
         "api": "https://example.supabase.co",
         "token": "token",
+        "gridVoltageSensors": ["sensor.grid_l1_voltage"],
         "dtek": {
             "accountId": 120002030125,
             "cookies": {"old": "cookie"},
@@ -349,9 +441,9 @@ def test_loads_without_top_level_interval_minutes(tmp_path) -> None:
 
     assert loaded.api == "https://example.supabase.co"
     assert not hasattr(loaded, "intervalMinutes")
+    assert not hasattr(loaded, "gridVoltageSensors")
     assert loaded.dtek.intervalMinutes == 60
     assert loaded.dtek.department == "dnem"
     assert loaded.dtek.accountId == 120002030125
-    assert loaded.gridVoltageSensors == ()
     assert loaded.payload["today"]["currency"] == {"uahUsd": 0, "uahEur": 0}
     assert "export" not in loaded.payload["thisMonth"]["monetary"]

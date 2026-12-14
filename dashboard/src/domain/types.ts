@@ -199,6 +199,19 @@ export interface UtilityMeterRecordDates {
   readonly previous: string
 }
 
+export interface GridHistorySpan {
+  readonly from: string
+  readonly until: string
+  readonly state: 'on' | 'off' | 'unavailable'
+  readonly confirmedStart?: true
+}
+
+export interface GridHistoryDay {
+  readonly date: string
+  readonly spans: readonly GridHistorySpan[]
+  readonly observedUntil: string
+}
+
 export interface DataState {
   readonly plantId: string
   readonly rows: readonly MonthRow[]
@@ -210,6 +223,7 @@ export interface DataState {
   readonly modules?: number
   readonly pvs: readonly PvField[]
   readonly spendings: readonly PlantSpending[]
+  readonly gridDays?: readonly GridHistoryDay[]
   readonly launchDate?: Date
   readonly commercialDate?: Date
   readonly electricHeatingThresholdKwh?: number

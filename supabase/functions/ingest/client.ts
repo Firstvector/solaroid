@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, UPLOAD_MAX_SIZE, UPLOAD_TYPES } from './config.ts'
+import type { GridHistory } from './grid.ts'
 import { Pvgis } from './pvgis.ts'
 import { comparePvChanges, InvalidPvHistoryError, reconstructPvConfigurationStages } from './pv_history.ts'
 import { hash } from './utils/crypto.ts'
@@ -115,14 +116,6 @@ export class SupabaseClient implements
       .upsert(row, { onConflict: 'plant_id,date', ignoreDuplicates })
 
     if (error) throw new Error(`upsert failed on ${table}`, { cause: error })
-  }
-
-  async upsertGridDays(rows: readonly Solaroid.Supabase.Grid.Day[]): Promise<void> {
-    const { error } = await this.client
-      .from('plant_grid_days')
-      .upsert(rows, { onConflict: 'plant_id,date' })
-
-    if (error) throw new Error('upsert failed on plant_grid_days', { cause: error })
   }
 
   async updatePlantRow(
@@ -282,18 +275,38 @@ export class SupabaseClient implements
     if (error) throw new Error('Currency rate cache upsert failed', { cause: error })
   }
 
+  async upsertGridHistory(plantId: Solaroid.Supabase.Plant.Id, history: GridHistory): Promise<void> {
+    const { error } = await this.client.rpc('upsert_grid_history', {
+      p_plant_id: plantId,
+      p_recorded_at: history.recordedAt,
+      p_days: history.days,
+    })
+
+    if (error) throw new Error('Grid history upsert failed', { cause: error })
+  }
+
+  async #getGridHistory(plantId: Solaroid.Supabase.Plant.Id): Promise<Solaroid.Supabase.Json | undefined> {
+    const { data, error } = await this.client.rpc('get_grid_history', { p_plant_id: plantId })
+    if (error) throw new Error('Grid history lookup failed', { cause: error })
+    return data
+  }
+
   async getPlant(
     plantId: Solaroid.Supabase.Plant.Id,
     includePrivateData = true,
     includeLocation = includePrivateData,
   ) {
     const plant = await this.#getPlant(plantId)
-    const [days, months, tariffs, spendings, pvChanges] = await Promise.all([
+    const [days, months, tariffs, spendings, pvChanges, gridDays] = await Promise.all([
       this.#getPlantRows(plantId, 'days'),
       this.#getPlantRows(plantId, 'months'),
       this.#getPlantRows(plantId, 'month_tariffs'),
       includePrivateData ? this.#getPlantSpendings(plantId) : Promise.resolve(undefined),
       this.#getPlantPvChanges(plantId),
+      includePrivateData ? this.#getGridHistory(plantId).catch((error) => {
+        console.warn('Grid history read failed', error)
+        return undefined
+      }) : undefined,
     ])
     const projectionResult = await this.#getPvgisProjection(plant, pvChanges)
 
@@ -315,6 +328,7 @@ export class SupabaseClient implements
         }),
       ) : months,
       ...(spendings ? { spendings } : {}),
+      ...(gridDays ? { gridDays } : {}),
     }
   }
 

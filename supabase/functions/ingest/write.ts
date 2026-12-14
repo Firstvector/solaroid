@@ -2,7 +2,8 @@ import type { SupabaseClient } from './client.ts'
 import { CurrencyRates } from './currency.ts'
 import { Dam } from './dam.ts'
 import { ForbiddenError } from './errors.ts'
-import { GridHistoryInput, Input } from './schema.ts'
+import { GridHistory } from './grid.ts'
+import { Input } from './schema.ts'
 import { dateUtil } from './utils/date.ts'
 
 function exportSplit(value: Input['today']['export']) {
@@ -82,21 +83,8 @@ async function write(request: Request, token: Solaroid.Supabase.Access.Token, cl
     throw new ForbiddenError()
   }
 
-  const body: unknown = await request.json()
-
-  if (body && typeof body === 'object' && 'gridDays' in body) {
-    const { gridDays } = GridHistoryInput.parse(body)
-    await client.upsertGridDays(gridDays.map((day) => ({
-      plant_id: token.plant_id,
-      date: day.date,
-      outage_seconds: day.outageSeconds,
-      observed_seconds: day.observedSeconds,
-    })))
-
-    return { gridDaysStored: gridDays.length }
-  }
-
-  const input = Input.parse(body)
+  const payload: unknown = await request.json()
+  const input = Input.parse(payload)
   const currency = await new CurrencyRates({ store: client }).resolve(input.today.currency)
   const rows = getRows(input, token, currency)
 
@@ -110,6 +98,17 @@ async function write(request: Request, token: Solaroid.Supabase.Access.Token, cl
     await client.updatePlantRow('months', rows.utilityMonth)
   }
 
+  let gridStored: boolean | undefined
+  if (payload && typeof payload === 'object' && 'gridHistory' in payload) {
+    try {
+      await client.upsertGridHistory(token.plant_id, GridHistory.parse(payload.gridHistory))
+      gridStored = true
+    } catch (error) {
+      console.warn('Grid history not stored', error)
+      gridStored = false
+    }
+  }
+
   try {
     await new Dam({ store: client }).refreshPrices()
   } catch (error) {
@@ -118,6 +117,7 @@ async function write(request: Request, token: Solaroid.Supabase.Access.Token, cl
 
   return {
     date: rows.day.date,
+    ...(gridStored === undefined ? {} : { gridStored }),
   }
 }
 

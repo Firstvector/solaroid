@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { exportTotal } from '../domain/formulas'
-import { toLoadedPlant, toPlantSpending } from './supabase'
+import { configureDashboardAccess, loadDashboardData, loadPlantData, toLoadedPlant, toPlantSpending } from './supabase'
 
 const plant = {
   id: 'bondas',
@@ -43,6 +43,25 @@ const greenTariffReport = {
 }
 
 describe('Supabase data mapping', () => {
+  it('loads grid history for the selected plant but skips it for comparisons', async () => {
+    const gridDays = [{ date: '2026-12-13', spans: [], observedUntil: '2026-12-13T16:00:00Z' }]
+    const requests = vi.fn(async (url: URL) => Response.json({
+      ok: true,
+      plant: { ...plant, id: url.searchParams.get('plant') },
+      ...(url.searchParams.get('gridHistory') !== '0' ? { gridDays } : {}),
+    }))
+    configureDashboardAccess({ apiUrl: 'https://example.test/ingest', plantId: 'bondas', token: 'fixture', tokenKind: 'auth' })
+    vi.stubGlobal('fetch', requests)
+    try {
+      expect((await loadDashboardData()).gridDays).toEqual(gridDays)
+      await loadPlantData('levched')
+      expect(requests.mock.calls.map(([url]) => url.search)).toEqual(['?plant=bondas', '?plant=levched&gridHistory=0'])
+    } finally {
+      vi.unstubAllGlobals()
+      configureDashboardAccess({})
+    }
+  })
+
   it('retains the plant heating threshold even when all rows are outside heating season', () => {
     const loaded = toLoadedPlant({
       plant: { ...plant, electric_heating_import_threshold_kwh: 2_000 },

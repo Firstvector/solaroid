@@ -1715,11 +1715,18 @@ h2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-areas:
+      "finance finance"
+      "production losses"
+      "consumption import";
+    gap: 18px;
+    margin-bottom: 18px;
+  }
+
+  .dashboard-charts:has(.dashboard-chart-grid) {
+    grid-template-areas:
       "finance production"
       "consumption import"
       "losses grid-state";
-    gap: 18px;
-    margin-bottom: 18px;
   }
 
   .dashboard-charts > .chart-grid {
@@ -1728,6 +1735,20 @@ h2 {
 
   .dashboard-chart-finance {
     grid-area: finance;
+  }
+
+  .dashboard-charts:not(:has(.dashboard-chart-grid)) .dashboard-chart-finance {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    align-items: start;
+    column-gap: 18px;
+  }
+
+  .dashboard-charts:not(:has(.dashboard-chart-grid)) .dashboard-chart-finance > :not(.chart-inspector) {
+    grid-column: 1 / -1;
+    width: 100%;
+    min-width: 0;
   }
 
   .dashboard-chart-production {

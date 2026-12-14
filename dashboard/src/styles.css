@@ -4686,6 +4686,34 @@ h2 {
   font-weight: 600;
 }
 
+.grid-outage-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 6px;
+  background: var(--panel-soft);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-xs);
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.grid-outage-summary > span {
+  padding: 7px 9px;
+}
+
+.grid-outage-summary > span + span {
+  border-inline-start: 1px solid color-mix(in srgb, var(--border), transparent 28%);
+}
+
+.grid-outage-share-on {
+  color: var(--green);
+}
+
+.grid-outage-share-off {
+  color: var(--rose);
+}
+
 .grid-outage-events {
   display: grid;
   gap: 4px;

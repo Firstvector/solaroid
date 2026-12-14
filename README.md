@@ -821,7 +821,7 @@ template:
 
 Any known `0 V` phase means the grid is off. All three phases must have voltage to report on. Other combinations are unavailable. Tracking starts at the sensor's first recorded state. A sample only counts as an outage start when Recorder shows `on` immediately followed by `off`. Unavailable time counts toward neither state. Up to 10 minutes of explicit unavailability between two `off` states stays one incomplete outage. Longer or unrecorded gaps are not joined. The chart splits measured hours at Kyiv midnight; the outage list retains the full event, including when it crosses the selected range. The count only includes confirmed starts inside the range.
 
-The outage popup groups entries by their Kyiv start date. Each row shows the time range and observed duration, with seconds for events under a minute. Overnight events include the end date in the same row. Ongoing and uncertain events are labeled.
+The outage popup groups entries by their Kyiv start date. Below each day's entries, a summary row shows on-grid duration and share in green and off-grid duration and share in red. Each event row shows the time range and observed duration, with seconds for events under a minute. Overnight events include the end date in the same row. Ongoing and uncertain events are labeled.
 
 Both Outages chart tables show on-grid and off-grid time as a share of the elapsed Kyiv calendar time in the selected bar or range. The current day or month stops at the dashboard's current time. Gaps are part of elapsed time but belong to neither state, so the two percentages may add up to less than 100%. Outage counts have no percentage.
 

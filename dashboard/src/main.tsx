@@ -72,7 +72,7 @@ import { ComparisonPlantPicker } from "./ComparisonPlantPicker";
 import { InfoPopup } from "./InfoPopup";
 import { PdfPreview } from "./PdfPreview";
 import { RecordsButton, RecordsModal } from "./Records";
-import { formatGridDuration } from "./format-grid-duration";
+import { formatGridDuration, formatGridShare } from "./format-grid-duration";
 import {
   EMPTY_CALCULATION_LINK_STATE,
   activeCalculationLink,
@@ -7611,8 +7611,6 @@ function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
   const hourMs = 3_600_000;
   const { inspectors, totalSummary } = useMemo(() => {
     const asOf = Date.now();
-    const shareLabel = (percent: number | undefined) => percent === undefined ? "—"
-      : percent > 0 && percent < 0.01 ? "<0.01%" : `${formatNumber(percent, 2)}%`;
     const label = (key: string) => monthly ? `${key.slice(5)}.${key.slice(0, 4)}` : formatDayLabel(new Date(`${key}T00:00:00`), lang);
     const inspector = (title: string, value: GridTotals | undefined, [from, to]: DateBounds): ChartInspectorSelection => {
       const shares = gridTimeShares(value, [from, to], period, asOf);
@@ -7620,13 +7618,13 @@ function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
       const infoAction = value ? () => {
         const length = monthly ? 7 : 10;
         const outages = gridOutages(days).filter((item) => item.firstDate.slice(0, length) <= to && item.lastDate.slice(0, length) >= from);
-        onInfo(infoLabel, <GridOutageDetails outages={outages} lang={lang} />);
+        onInfo(infoLabel, <GridOutageDetails outages={outages} days={days} asOf={asOf} lang={lang} />);
       } : undefined;
       return {
         month: title, columns: [t.value, t.gridTimeShare], infoLabel, infoAction,
         items: [
-          { label: t.gridOn, color: colors.green, value: formatGridDuration(value?.onMs, lang, "minute"), share: shareLabel(shares?.on) },
-          { label: t.gridOff, color: colors.rose, value: formatGridDuration(value?.offMs, lang, "minute"), share: shareLabel(shares?.off) },
+          { label: t.gridOn, color: colors.green, value: formatGridDuration(value?.onMs, lang, "minute"), share: formatGridShare(shares?.on) },
+          { label: t.gridOff, color: colors.rose, value: formatGridDuration(value?.offMs, lang, "minute"), share: formatGridShare(shares?.off) },
           { label: t.gridOutages, color: colors.ink, value: value?.outageCount ?? "—", share: "" },
         ].map(({ share, ...item }) => ({ ...item, cells: [item.value, share] })),
       };

@@ -240,6 +240,7 @@ async function fetchDashboardData(
   const url = new URL(apiUrl())
   if (currentPlantId) url.searchParams.set('plant', currentPlantId)
   if (granularity) url.searchParams.set('granularity', granularity)
+  else if (plantIdOverride) url.searchParams.set('gridHistory', '0')
 
   const response = await fetch(url, {
     headers: {

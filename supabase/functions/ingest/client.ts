@@ -295,6 +295,7 @@ export class SupabaseClient implements
     plantId: Solaroid.Supabase.Plant.Id,
     includePrivateData = true,
     includeLocation = includePrivateData,
+    includeGridHistory = true,
   ) {
     const plant = await this.#getPlant(plantId)
     const [days, months, tariffs, spendings, pvChanges, gridDays] = await Promise.all([
@@ -303,7 +304,7 @@ export class SupabaseClient implements
       this.#getPlantRows(plantId, 'month_tariffs'),
       includePrivateData ? this.#getPlantSpendings(plantId) : Promise.resolve(undefined),
       this.#getPlantPvChanges(plantId),
-      includePrivateData ? this.#getGridHistory(plantId).catch((error) => {
+      includeGridHistory ? this.#getGridHistory(plantId).catch((error) => {
         console.warn('Grid history read failed', error)
         return undefined
       }) : undefined,

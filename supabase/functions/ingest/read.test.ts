@@ -1,4 +1,4 @@
-import { deepStrictEqual } from 'node:assert/strict'
+import { deepStrictEqual, rejects } from 'node:assert/strict'
 import { SupabaseClient } from './client.ts'
 import { ForbiddenError } from './errors.ts'
 import { read } from './read.ts'
@@ -128,9 +128,10 @@ Deno.test('read lists assigned plant ids for portal auth', async () => {
   }
 })
 
-Deno.test('only full own-plant reads request grid history; an unavailable grid RPC does not fail the read', async () => {
+Deno.test('full assigned-plant reads include grid history independently of private data', async () => {
   const originalFetch = globalThis.fetch
   const gridReads: unknown[] = []
+  const privateReads: string[] = []
   const gridDays = [{ date: '2026-12-13', spans: [], observedUntil: '2026-12-13T16:00:00Z' }]
   let failGridRead = false
   globalThis.fetch = (input, init) => {
@@ -140,21 +141,33 @@ Deno.test('only full own-plant reads request grid history; an unavailable grid R
       gridReads.push(JSON.parse(String(init?.body)))
       return Promise.resolve(failGridRead ? Response.json({ code: 'fixture', message: 'Missing RPC' }, { status: 404 }) : Response.json(gridDays))
     }
+    if (table === 'plant_spendings' || table === 'month_docs') privateReads.push(table)
     return Promise.resolve(Response.json(table === 'plants'
       ? { id: url.searchParams.get('id')?.slice(3), launch_date: '2026-01-01' }
-      : []))
+      : table === 'months' ? [{ date: '2026-12-01' }] : []))
   }
   try {
     const client = new SupabaseClient()
     const request = (params = '') => new Request(`https://example.test/ingest${params}`)
     const own = await read(request(), token, client)
     deepStrictEqual('gridDays' in own && own.gridDays, gridDays)
-    for (const params of ['?plant=levched&gridDays=1', '?granularity=2026-12-13']) {
+    deepStrictEqual('spendings' in own, true)
+    deepStrictEqual('months' in own && own.months, [{ date: '2026-12-01', files: [] }])
+
+    const assigned = await read(request('?plant=levched'), token, client)
+    deepStrictEqual('gridDays' in assigned && assigned.gridDays, gridDays)
+    deepStrictEqual('spendings' in assigned, false)
+    deepStrictEqual('months' in assigned && assigned.months, [{ date: '2026-12-01' }])
+    deepStrictEqual(privateReads, ['plant_spendings', 'month_docs'])
+
+    for (const params of ['?plant=levched&gridHistory=0', '?granularity=2026-12-13']) {
       deepStrictEqual('gridDays' in await read(request(params), token, client), false)
     }
-    deepStrictEqual(gridReads, [{ p_plant_id: 'bondas' }])
+    await rejects(read(request('?plant=unassigned'), token, client), ForbiddenError)
+    deepStrictEqual(gridReads, [{ p_plant_id: 'bondas' }, { p_plant_id: 'levched' }])
+
     failGridRead = true
-    const degraded = await read(request(), token, client)
+    const degraded = await read(request('?plant=levched'), token, client)
     deepStrictEqual('gridDays' in degraded, false)
     deepStrictEqual('days' in degraded && degraded.days, [])
   } finally {

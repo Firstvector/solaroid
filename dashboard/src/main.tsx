@@ -216,9 +216,8 @@ const i18n = {
     total: "Total",
     totals: "Totals",
     value: "Value",
-    gridState: "Grid state",
-    gridOn: "With grid",
-    gridOff: "Without grid",
+    gridOn: "On-grid",
+    gridOff: "Off-grid",
     gridOutages: "Outages",
     gridStarted: "Start",
     gridEnded: "End",
@@ -566,7 +565,6 @@ const i18n = {
     total: "Разом",
     totals: "Підсумки",
     value: "Значення",
-    gridState: "Стан мережі",
     gridOn: "З мережею",
     gridOff: "Без мережі",
     gridOutages: "Відключення",
@@ -7872,11 +7870,11 @@ function GridStatePanel({ days, bounds, period, onInfo }: {
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((tick) => max * tick);
   const bar = STACKED_CHART_BAR_WIDTH;
   return (
-    <ChartPanel className="dashboard-chart-grid" title={t.gridState} legend={[]} totalSummary={totalSummary}>
+    <ChartPanel className="dashboard-chart-grid" title={t.gridOutages} legend={[]} totalSummary={totalSummary}>
       <div className="fixed-axis-chart-wrap">
         <FixedChartAxis ticks={ticks} topForValue={(value) => 100 - (value / max) * 100} formatValue={(value) => `${value} ${unit}`} />
         <div className={chartScrollClassName(periods.length, true)} ref={scrollRef}>
-          <svg className="chart" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={t.gridState} style={{ width, maxWidth: "none" }}>
+          <svg className="chart" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={t.gridOutages} style={{ width, maxWidth: "none" }}>
             <Grid width={width} height={height} pad={pad} max={max} />
             {display.map(({ key, totals }, index) => {
               const x = plotStart + band * index;

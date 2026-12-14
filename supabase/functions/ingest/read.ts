@@ -5,7 +5,7 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
   const params = new URL(request.url).searchParams
   const plantId = params.get('plant') || token.plant_id
 
-  if (token.plant_id !== plantId && !(plantId in token.reads)) {
+  if (token.plant_id !== plantId && !Object.hasOwn(token.reads, plantId)) {
     throw new ForbiddenError()
   }
 
@@ -36,7 +36,7 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
   }
 
   return {
-    ...await client.getPlant(plantId, includePrivateData, includeLocation),
+    ...await client.getPlant(plantId, includePrivateData, includeLocation, params.get('gridHistory') !== '0'),
     reads: token.reads,
   }
 }

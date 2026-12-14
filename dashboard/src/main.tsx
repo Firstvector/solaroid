@@ -23,7 +23,7 @@ import {
   ToggleRight,
   X,
 } from "lucide-react";
-import { configureDashboardAccess, getMonthDocumentUrl, loadDashboardData, loadPlantData, loadPlantGranularity } from "./data/supabase";
+import { configureDashboardAccess, getMonthDocumentUrl, loadDashboardData, loadPlantComparisons } from "./data/supabase";
 import { useDashboardData } from "./data/use-dashboard-data";
 import { rememberedPortalPlantId, rememberPortalPlant } from "./data/portal-preferences";
 import { API_URL, APP_MODE, RUNTIME_ACCESS_TOKEN, SUPABASE_ANON_KEY, SUPABASE_URL } from "./config";
@@ -31,10 +31,16 @@ import { moneyFromUah, moneyFromUsd, moneyToUah, rowRoiMoney, sumRowsFromUah, su
 import { calculateCommercialEndRecovery, calculatePayback } from "./domain/payback";
 import { calculateForecast, type ForecastResult } from "./domain/forecast";
 import { plantSpendingTypeLabel, plantSpendingTypeTotals } from "./domain/spendings";
+import {
+  MIN_COMPARISON_PLANTS,
+  normalizeComparisonSelection,
+  sameComparisonPlants,
+  type PlantComparisonSelection,
+} from "./domain/plant-comparison";
 import { calendarPeriods, combinedBounds, latestDailyMonthRange, orderedBounds, resolveDailyRange, shiftDayKey, type DailyRangeKey, type DateBounds } from "./domain/date-range";
 import type { GreenTariffReconciliationValue, GreenTariffReport, MonthReceipt, MonthTariffScenario } from "./domain/types";
 import {
-  capacityDeltaPct,
+  comparisonMetricDelta,
   dateWeightedProjectionCapacity,
   expectedProductionForMonth,
   expectedProductionForRow,
@@ -62,6 +68,8 @@ import {
 } from "./domain/formulas";
 import type { DataState, GridHistoryDay, LoadedData, MonthRow, PlantComparison, PlantSpending, ProductionProjection, PvField, Tariff } from "./domain/types";
 import { GridOutageDetails } from "./GridOutageDetails";
+import { ComparisonPlantPicker } from "./ComparisonPlantPicker";
+import { InfoPopup } from "./InfoPopup";
 import { PdfPreview } from "./PdfPreview";
 import { RecordsButton, RecordsModal } from "./Records";
 import { formatGridDuration } from "./format-grid-duration";
@@ -83,11 +91,15 @@ const monthRangePresets = [1, 3, 6, 12] as const;
 const dailyRangePresets = [7, 14, 21, 30] as const;
 type Lang = "en" | "uk";
 const IS_HA_MODE = APP_MODE === "ha";
+interface PlantComparisonEntry {
+  readonly plantId: string;
+  readonly data?: PlantComparison;
+}
+
 interface PlantComparisonResult {
   readonly mode: PlantComparisonMode;
-  readonly month: string;
-  readonly year: string;
-  readonly plants: readonly PlantComparison[];
+  readonly period: string;
+  readonly entries: readonly PlantComparisonEntry[];
 }
 interface ChartInfoModal {
   readonly kind: "chartInfo";
@@ -223,6 +235,10 @@ const i18n = {
     gridOff: "Off-grid",
     gridTimeShare: "Time %",
     gridOutages: "Outages",
+    gridOutagesInfo: "About outages",
+    gridOutagesExternal: "External: The utility grid stops supplying power.",
+    gridOutagesInternal: "Internal: Without voltage stabilizers (AVRs), a voltage protection relay can disconnect one or more phases when voltage is out of range, even while the utility grid is on.",
+    gridOutagesSource: "Solaroid records that voltage was lost at the inverter, not what caused it.",
     gridNoData: "No grid observations yet.",
     performance: "Performance",
     monthlyRoiPerformanceTitle: "Selected month's ROI: savings ÷ investment through that month.",
@@ -280,7 +296,12 @@ const i18n = {
     slope: "Slope",
     loss: "Loss",
     losses: "Losses",
-    lossesInfo: "These are the losses the inverter can see and report. Once energy leaves the inverter, it does not know the wire length, cable condition, connection quality, meter-side differences, or other downstream losses.",
+    lossesAbout: "About losses",
+    lossesMathSource: "For Deye, Solarman estimates losses from the inverter's energy counters. The difference includes the inverter's own consumption and conversion losses.",
+    lossesMathFormula: "Losses = energy in − energy out",
+    lossesMathIn: "In = PV generation + grid import + battery discharge (+ generator or microinverter input, if metered).",
+    lossesMathOut: "Out = measured load + grid export + battery charging.",
+    lossesInfo: "This only covers what the inverter can see. Losses beyond its measurement points, for example in downstream cables and connections, may not be included.",
     mounting: "Mounting",
     location: "Location",
     elevation: "Elevation",
@@ -289,12 +310,12 @@ const i18n = {
     compareMonthly: "Monthly",
     activePlant: "current",
     compare: "Compare",
-    compareFirstPlant: "First plant",
-    compareSecondPlant: "Second plant",
     compareDate: "Date",
     compareMonth: "Month",
     compareYear: "Year",
-    comparisonHint: "Select two plants and a period to compare performance.",
+    comparisonReference: "Reference",
+    comparisonNoData: "No data",
+    comparisonReadFailed: "Could not load",
     comparisonUnavailable: "No other assigned plants yet. Ask admin to assign another plant for comparison.",
     refresh: "Refresh",
     cumulative: "Cumulative",
@@ -567,6 +588,10 @@ const i18n = {
     gridOff: "Без мережі",
     gridTimeShare: "% часу",
     gridOutages: "Відключення",
+    gridOutagesInfo: "Про відключення",
+    gridOutagesExternal: "Зовнішнє: Зникло живлення від електромережі.",
+    gridOutagesInternal: "Внутрішнє: Якщо немає стабілізаторів, реле контролю напруги може відключити одну або кілька фаз, коли напруга виходить за допустимі межі. При цьому зовнішня мережа може працювати.",
+    gridOutagesSource: "Solaroid фіксує зникнення напруги на вході інвертора, але не визначає його причину.",
     gridNoData: "Даних про мережу ще немає.",
     performance: "Показник",
     monthlyRoiPerformanceTitle: "ПІ вибраного місяця: заощадження ÷ інвестиції станом на цей місяць.",
@@ -624,7 +649,12 @@ const i18n = {
     slope: "Нахил",
     loss: "Втрати",
     losses: "Втрати",
-    lossesInfo: "Це втрати, які інвертор може бачити й показати. Коли енергія виходить з інвертора, він уже не знає довжину кабелю, стан кабелю, якість з'єднань, різницю на боці лічильника чи інші втрати далі по лінії.",
+    lossesAbout: "Про втрати",
+    lossesMathSource: "Для Deye інтеграція Solarman оцінює втрати за лічильниками інвертора. Різниця включає власне споживання інвертора та втрати на перетворення енергії.",
+    lossesMathFormula: "Втрати = енергія на вході − енергія на виході",
+    lossesMathIn: "Вхід = сонячна генерація + імпорт з мережі + розряд акумулятора (+ енергія від генератора чи мікроінвертора, якщо її вимірюють).",
+    lossesMathOut: "Вихід = виміряне споживання + експорт у мережу + заряд акумулятора.",
+    lossesInfo: "Це лише те, що бачить інвертор. Втрати за межами його точок вимірювання, наприклад у кабелях і з'єднаннях далі по лінії, можуть не враховуватися.",
     mounting: "Монтаж",
     location: "Локація",
     elevation: "Висота",
@@ -633,12 +663,12 @@ const i18n = {
     compareMonthly: "Місяці",
     activePlant: "поточна",
     compare: "Порівняти",
-    compareFirstPlant: "Перша станція",
-    compareSecondPlant: "Друга станція",
     compareDate: "Дата",
     compareMonth: "Місяць",
     compareYear: "Рік",
-    comparisonHint: "Оберіть дві станції та період для порівняння показників.",
+    comparisonReference: "База",
+    comparisonNoData: "Немає даних",
+    comparisonReadFailed: "Не завантажено",
     comparisonUnavailable: "Інші станції ще не привязані. Попросіть адміна додати ще одну станцію для порівняння.",
     refresh: "Оновити",
     cumulative: "Сумарно",
@@ -1207,7 +1237,7 @@ function comparisonDeltaTone(value: number, higherIsBetter: boolean) {
 }
 
 function comparisonDisplayDelta(value: number, invertSign?: boolean) {
-  return invertSign ? -value : value;
+  return invertSign && value !== 0 ? -value : value;
 }
 
 interface PvFieldPair {
@@ -1325,56 +1355,40 @@ function ColorCodedTableLabel({ label, color }: ColorCodedTableLabelProps) {
   );
 }
 
-function ProductionCapacityInfo({
-  firstLabel,
-  secondLabel,
-  firstProduction,
-  secondProduction,
-  firstCapacity,
-  secondCapacity,
-  firstExpected,
-  secondExpected,
-  firstPvs,
-  secondPvs,
-  firstScopes,
-  secondScopes,
-  lang,
-}: {
-  readonly firstLabel: string;
-  readonly secondLabel: string;
-  readonly firstProduction: number;
-  readonly secondProduction: number;
-  readonly firstCapacity?: number;
-  readonly secondCapacity?: number;
-  readonly firstExpected?: number;
-  readonly secondExpected?: number;
-  readonly firstPvs: readonly PvField[];
-  readonly secondPvs: readonly PvField[];
-  readonly firstScopes: readonly string[];
-  readonly secondScopes: readonly string[];
+interface ProductionComparisonReading {
+  readonly plantId: string;
+  readonly color: string;
+  readonly actual?: number;
+  readonly capacity?: number;
+  readonly expected?: number;
+  readonly pvs: readonly PvField[];
+  readonly scopes: readonly string[];
+}
+
+function ProductionCapacityInfo({ readings, referenceId, mode, lang }: {
+  readonly readings: readonly ProductionComparisonReading[];
+  readonly referenceId: string;
+  readonly mode: PlantComparisonMode;
   readonly lang: Lang;
 }) {
-  const capacityPct = firstCapacity && secondCapacity ? capacityDeltaPct(firstCapacity, secondCapacity) : undefined;
-  const firstPerformance = firstExpected && firstExpected > 0 ? firstProduction / firstExpected * 100 : undefined;
-  const secondPerformance = secondExpected && secondExpected > 0 ? secondProduction / secondExpected * 100 : undefined;
-  const firstVariance = firstExpected === undefined ? undefined : firstProduction - firstExpected;
-  const secondVariance = secondExpected === undefined ? undefined : secondProduction - secondExpected;
-  const productionDelta = firstProduction - secondProduction;
-  const performanceDelta = firstPerformance !== undefined && secondPerformance !== undefined
-    ? firstPerformance - secondPerformance
-    : undefined;
-  const productionLabel = lang === "uk" ? "Генерація" : "Production";
+  const t = i18n[lang];
+  const [peerId, setPeerId] = useState("");
+  const reference = readings.find((reading) => reading.plantId === referenceId);
+  const peers = readings.filter((reading) => reading.plantId !== referenceId && (reference?.pvs.length || reading.pvs.length));
+  const peer = peers.find((reading) => reading.plantId === peerId) ?? peers[0];
+  const firstPvs = reference?.pvs ?? [];
+  const secondPvs = peer?.pvs ?? [];
   const actualLabel = lang === "uk" ? "Факт" : "Actual";
-  const capacityLabel = lang === "uk" ? "Потужність · кВт·п" : "Capacity · kWp";
-  const expectedLabel = lang === "uk" ? "Очікування PVGIS" : "PVGIS-expected";
-  const performanceLabel = lang === "uk" ? "Факт / PVGIS" : "Actual / PVGIS";
+  const performanceLabel = lang === "uk" ? "% від PVGIS" : "% of PVGIS";
   const varianceLabel = lang === "uk" ? "Відхилення" : "Variance";
+  const setupLabel = lang === "uk" ? "Поточні налаштування масивів" : "Current array setup";
   const capacityNote = lang === "uk"
     ? "Для періоду зі зміною конфігурації потужність зважена за активними календарними днями."
     : "For a period spanning an upgrade, capacity is weighted by active calendar days.";
-  const setupPairs = pairPvFieldsByAzimuth(firstPvs, secondPvs);
-  const canShowFirstLocation = hasLocationScope(firstScopes) && firstPvs.some((field) => pvCoordinate(field) !== undefined);
-  const canShowSecondLocation = hasLocationScope(secondScopes) && secondPvs.some((field) => pvCoordinate(field) !== undefined);
+  const energy = (value: number) => formatNumber(value, 2, 2);
+  const setupPairs = peer ? pairPvFieldsByAzimuth(firstPvs, secondPvs) : [];
+  const canShowFirstLocation = hasLocationScope(reference?.scopes) && firstPvs.some((field) => pvCoordinate(field) !== undefined);
+  const canShowSecondLocation = hasLocationScope(peer?.scopes) && secondPvs.some((field) => pvCoordinate(field) !== undefined);
   const setupDistance = canShowFirstLocation && canShowSecondLocation && setupPairs.length
     ? formatPvDistance(firstPvs, secondPvs)
     : undefined;
@@ -1394,68 +1408,49 @@ function ProductionCapacityInfo({
         <table className="chart-inspector-table production-capacity-table">
           <thead>
             <tr>
-              <th />
-              <th>{firstLabel}</th>
-              <th>{secondLabel}</th>
+              <th scope="col">{lang === "uk" ? "Станція" : "Plant"}</th>
+              <th scope="col">{actualLabel} · {energyUnit(lang)}<small>{varianceLabel}</small></th>
+              <th scope="col">PVGIS · {energyUnit(lang)}<small>{performanceLabel}</small></th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <th><ColorCodedTableLabel label={capacityLabel} color={colors.blue} /></th>
-              <td><span className="production-capacity-value">{firstCapacity === undefined ? "—" : formatNumber(firstCapacity, 2, 2)}</span></td>
-              <td><span className="production-capacity-value">{secondCapacity === undefined ? "—" : formatNumber(secondCapacity, 2, 2)}</span></td>
-            </tr>
-            <tr>
-              <th><ColorCodedTableLabel label={expectedLabel} color={colors.indigo} /></th>
-              <td><span className="production-capacity-value">{firstExpected === undefined ? "—" : formatKwh(firstExpected, lang)}</span></td>
-              <td><span className="production-capacity-value">{secondExpected === undefined ? "—" : formatKwh(secondExpected, lang)}</span></td>
-            </tr>
-            <tr>
-              <th><ColorCodedTableLabel label={actualLabel} color={colors.amber} /></th>
-              <td><span className="production-capacity-value">{formatKwh(firstProduction, lang)}</span></td>
-              <td><span className="production-capacity-value">{formatKwh(secondProduction, lang)}</span></td>
-            </tr>
-            <tr>
-              <th><ColorCodedTableLabel label={performanceLabel} color={colors.green} /></th>
-              <td><span className="production-capacity-value">{firstPerformance === undefined ? "—" : `${formatNumber(firstPerformance, 2, 2)}%`}</span></td>
-              <td><span className="production-capacity-value">{secondPerformance === undefined ? "—" : `${formatNumber(secondPerformance, 2, 2)}%`}</span></td>
-            </tr>
-            <tr>
-              <th><ColorCodedTableLabel label={varianceLabel} color={colors.rose} /></th>
-              <td><span className="production-capacity-value">{firstVariance === undefined ? "—" : formatSignedKwh(firstVariance, lang)}</span></td>
-              <td><span className="production-capacity-value">{secondVariance === undefined ? "—" : formatSignedKwh(secondVariance, lang)}</span></td>
-            </tr>
+            {readings.map(({ plantId, color, actual, capacity, expected }) => {
+              const variance = actual !== undefined && expected !== undefined ? actual - expected : undefined;
+              const performance = actual !== undefined && expected !== undefined && expected > 0 ? actual / expected * 100 : undefined;
+              return (
+                <tr key={plantId}>
+                  <th scope="row">
+                    <ColorCodedTableLabel label={plantId} color={color} />
+                    <small>{[capacity === undefined ? undefined : formatKwp(capacity, lang),
+                      plantId === referenceId ? t.comparisonReference : undefined].filter(Boolean).join(" · ")}</small>
+                  </th>
+                  <td>
+                    {actual === undefined ? t.comparisonNoData : energy(actual)}
+                    {variance !== undefined ? <small>{formatSignedValue(variance, energy)}</small> : null}
+                  </td>
+                  <td>
+                    {expected === undefined ? "—" : energy(expected)}
+                    {performance !== undefined ? <small>{formatNumber(performance, 2)}%</small> : null}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
-      <p className="production-capacity-note production-capacity-note-below">{capacityNote}</p>
-      <div className="production-capacity-cards">
-        <section className="production-capacity-card">
-          <strong>{lang === "uk" ? "Різниця" : "Difference"}</strong>
-          <div className="production-capacity-card-row">
-            <span>{productionLabel}</span>
-            <b className={comparisonDeltaTone(productionDelta, true)}>
-              <span className="production-capacity-value">
-                <span>{formatSignedKwh(productionDelta, lang)}</span>
-                <span className="production-capacity-subdelta">, {formatSignedPercentFromDelta(productionDelta, secondProduction)}</span>
-              </span>
-            </b>
-          </div>
-          <div className="production-capacity-card-row">
-            <span>{capacityLabel}</span>
-            <b className={capacityPct === undefined ? "" : deltaTone(capacityPct)}>{capacityPct === undefined ? "—" : formatSignedPercent(capacityPct)}</b>
-          </div>
-          <div className="production-capacity-card-row">
-            <span>{performanceLabel}</span>
-            <b className={performanceDelta === undefined ? "" : comparisonDeltaTone(performanceDelta, true)}>
-              {performanceDelta === undefined ? "—" : `${formatSignedNumber(performanceDelta)} p.p.`}
-            </b>
-          </div>
-        </section>
-      </div>
-      {setupPairs.length > 0 && (
+      {mode === "monthly" ? <p className="production-capacity-note production-capacity-note-below">{capacityNote}</p> : null}
+      {reference && peer && setupPairs.length > 0 && (
         <section className="production-setup">
-          <strong>{lang === "uk" ? "Поточні налаштування масивів" : "Current array setup"}</strong>
+          <strong>{setupLabel}</strong>
+          {peers.length > 1 ? (
+            <label className="production-setup-peer">
+              <span>{reference.plantId} · {t.comparisonReference}</span>
+              <select aria-label={lang === "uk" ? "Станція для порівняння масивів" : "Plant for array comparison"}
+                value={peer.plantId} onChange={(event) => setPeerId(event.target.value)}>
+                {peers.map(({ plantId }) => <option key={plantId} value={plantId}>{plantId}</option>)}
+              </select>
+            </label>
+          ) : null}
           <div className="production-setup-scroller">
             {setupPairs.map((pair, index) => (
               <section className="chart-inspector production-setup-card" key={`${pair.first?.id ?? "none"}-${pair.second?.id ?? "none"}-${index}`}>
@@ -1463,16 +1458,16 @@ function ProductionCapacityInfo({
                   <thead>
                     <tr>
                       <th>{lang === "uk" ? `Масив ${index + 1}` : `Array ${index + 1}`}</th>
-                      <th>{firstLabel}</th>
-                      <th>{secondLabel}</th>
+                      <th>{reference.plantId}</th>
+                      <th>{peer.plantId}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {setupRows.map(([label, row, color]) => (
                       <tr key={row}>
                         <th><ColorCodedTableLabel label={label} color={color} /></th>
-                        <td>{formatPvFieldValue(pair.first, row, lang)}</td>
-                        <td>{formatPvFieldValue(pair.second, row, lang)}</td>
+                        <td>{row === "location" && !canShowFirstLocation ? "—" : formatPvFieldValue(pair.first, row, lang)}</td>
+                        <td>{row === "location" && !canShowSecondLocation ? "—" : formatPvFieldValue(pair.second, row, lang)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1921,43 +1916,6 @@ function firstDateKey(rows: readonly MonthRow[]) {
   return rows.length ? dateKey(rows[rows.length - 1].date) : "";
 }
 
-interface PlantComparisonSource {
-  readonly plantId: string;
-  readonly rows: readonly MonthRow[];
-  readonly dailyRows: readonly MonthRow[];
-  readonly scopes: readonly string[];
-  readonly capacityKwp?: number;
-  readonly modules?: number;
-  readonly pvs: readonly PvField[];
-  readonly launchDate?: Date;
-  readonly commercialDate?: Date;
-  readonly projection?: ProductionProjection | null;
-  readonly projectionIssue?: DataState["projectionIssue"];
-  readonly sheetUpdatedAt?: Date;
-}
-
-function toPlantComparison(source: PlantComparisonSource): PlantComparison {
-  return {
-    plantId: source.plantId,
-    rows: source.rows,
-    dailyRows: source.dailyRows,
-    scopes: source.scopes,
-    capacityKwp: source.capacityKwp,
-    modules: source.modules,
-    pvs: source.pvs,
-    launchDate: source.launchDate,
-    commercialDate: source.commercialDate,
-    projection: source.projection,
-    projectionIssue: source.projectionIssue,
-    sheetUpdatedAt: source.sheetUpdatedAt,
-  };
-}
-
-interface RunPlantComparisonOptions {
-  readonly forceReload?: boolean;
-  readonly activePlant?: PlantComparison;
-}
-
 function useMediaQuery(query: string) {
   const [matches, setMatches] = useState(() => (typeof window === "undefined" ? false : window.matchMedia(query).matches));
 
@@ -2011,14 +1969,12 @@ function App({
   const [secondDay, setSecondDay] = useState("");
   const [isDailyCompareOpen, setDailyCompareOpen] = useState(false);
   const [recordsPeriod, setRecordsPeriod] = useState<"monthly" | "daily" | null>(null);
-  const [firstPlantId, setFirstPlantId] = useState("");
-  const [secondPlantId, setSecondPlantId] = useState("");
+  const [comparisonDraft, setComparisonDraft] = useState<PlantComparisonSelection>();
   const [plantComparisonMode, setPlantComparisonMode] = useState<PlantComparisonMode>("daily");
-  const [plantComparisonMonth, setPlantComparisonMonth] = useState("");
-  const [plantComparisonYear, setPlantComparisonYear] = useState("");
+  const [comparisonMonthChoice, setPlantComparisonMonth] = useState("");
+  const [comparisonYearChoice, setPlantComparisonYear] = useState("");
   const [comparisonResult, setComparisonResult] = useState<PlantComparisonResult | null>(null);
-  const [comparisonPlantCache, setComparisonPlantCache] = useState<Record<string, PlantComparison>>({});
-  const [comparisonError, setComparisonError] = useState("");
+  const [comparisonPlantCache, setComparisonPlantCache] = useState<ReadonlyMap<string, PlantComparison>>(() => new Map());
   const [isPlantComparisonLoading, setPlantComparisonLoading] = useState(false);
   const [infoModal, setInfoModal] = useState<InfoModal | null>(null);
   const [monthlyProductionCapacity, setMonthlyProductionCapacity] = useState<string>();
@@ -2171,7 +2127,7 @@ function App({
       return key >= from && key <= to;
     });
   }, [dailyRange, selectedDailyBounds, dataState.dailyRows]);
-  const openGridInfo = React.useCallback((title: string, body: React.ReactNode) => setInfoModal({ kind: "chartInfo", title, body }), []);
+  const openChartInfo = React.useCallback((title: string, body: React.ReactNode) => setInfoModal({ kind: "chartInfo", title, body }), []);
 
   useEffect(() => {
     const latest = dataState.rows.at(-1);
@@ -2188,13 +2144,7 @@ function App({
     const previous = dataState.dailyRows.at(-2);
     if (!firstDay && previous) setFirstDay(dateKey(previous.date));
     if (!secondDay && latest) setSecondDay(dateKey(latest.date));
-    if (!plantComparisonMonth && latest) setPlantComparisonMonth(monthKey(latest.date));
-  }, [dataState.dailyRows, firstDay, plantComparisonMonth, secondDay]);
-
-  useEffect(() => {
-    const latest = dataState.rows.at(-1);
-    if (!plantComparisonYear && latest) setPlantComparisonYear(String(latest.date.getFullYear()));
-  }, [dataState.rows, plantComparisonYear]);
+  }, [dataState.dailyRows, firstDay, secondDay]);
 
   useEffect(() => {
     if (!monthOptions.length) return;
@@ -2222,65 +2172,22 @@ function App({
     () => [dataState.plantId, ...dataState.readablePlantIds].filter((plantId, index, plantIds) => plantId && plantIds.indexOf(plantId) === index),
     [dataState.plantId, dataState.readablePlantIds],
   );
+  const comparisonSelection = useMemo(
+    () => normalizeComparisonSelection(readablePlantOptions, dataState.plantId, comparisonDraft),
+    [comparisonDraft, dataState.plantId, readablePlantOptions],
+  );
   const viewOptions = ["monthly", "daily", "comparison"] as const;
 
-  const activePlantComparison = useMemo<PlantComparison>(() => toPlantComparison(dataState), [
-    dataState.commercialDate,
-    dataState.dailyRows,
-    dataState.launchDate,
-    dataState.plantId,
-    dataState.projection,
-    dataState.pvs,
-    dataState.rows,
-    dataState.scopes,
-    dataState.sheetUpdatedAt,
-  ]);
-
   useEffect(() => {
-    if (!readablePlantOptions.length) return;
-    if (!firstPlantId) setFirstPlantId(dataState.plantId || readablePlantOptions[0]);
-    if (!secondPlantId) setSecondPlantId(readablePlantOptions.find((plantId) => plantId !== (dataState.plantId || readablePlantOptions[0])) ?? readablePlantOptions[0]);
-  }, [dataState.plantId, firstPlantId, readablePlantOptions, secondPlantId]);
-
-  const loadComparisonPlant = async (plantId: string, granularity: string) => {
-    const cacheKey = `${plantId}:${granularity}`;
-    const plant = granularity === "all" ? await loadPlantData(plantId) : await loadPlantGranularity(plantId, granularity);
-    const plantWithScopes = {
-      ...plant,
-      scopes: dataState.readablePlantScopes[plantId] ?? [],
-    };
-    setComparisonPlantCache((current) => ({
-      ...current,
-      [cacheKey]: plantWithScopes,
-    }));
-    return plantWithScopes;
-  };
-
-  const ensureComparisonPlant = async (
-    plantId: string,
-    granularity: string,
-    forceReload = false,
-    activePlant = activePlantComparison,
-  ) => {
-    if (!plantId) return undefined;
-    if (plantId === activePlant.plantId) return activePlant;
-    const cacheKey = `${plantId}:${granularity}`;
-    if (!forceReload && comparisonPlantCache[cacheKey]) return comparisonPlantCache[cacheKey];
-
-    return loadComparisonPlant(plantId, granularity);
-  };
-
-  useEffect(() => {
-    if (!infoModal && !documentsModalRow && !whatIfEditorMonth) return undefined;
+    if (!documentsModalRow && !whatIfEditorMonth) return undefined;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      setInfoModal(null);
       setDocumentsModalRow(null);
       setWhatIfEditorMonth("");
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [infoModal, documentsModalRow, whatIfEditorMonth]);
+  }, [documentsModalRow, whatIfEditorMonth]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -2377,114 +2284,80 @@ function App({
     setWhatIfEditorMonth("");
   };
 
-  const plantComparisonMonthOptions = useMemo(
-    () => [...new Map(dataState.dailyRows.map((row) => [monthKey(row.date), formatMonthYear(row.date, lang)])).entries()].reverse(),
-    [dataState.dailyRows, lang],
-  );
+  const { plantComparisonMonthOptions, plantComparisonYearOptions } = useMemo(() => {
+    const available = [{ rows: dataState.rows, dailyRows: dataState.dailyRows }, ...comparisonSelection.plantIds
+      .map((plantId) => comparisonPlantCache.get(plantId))
+      .filter((plant): plant is PlantComparison => Boolean(plant))];
+    const months = new Set(available.flatMap((plant) => plant.dailyRows.map((row) => monthKey(row.date))));
+    const years = new Set(available.flatMap((plant) => plant.rows.map((row) => String(row.date.getFullYear()))));
+    if (comparisonMonthChoice) months.add(comparisonMonthChoice);
+    if (comparisonYearChoice) years.add(comparisonYearChoice);
+    return {
+      plantComparisonMonthOptions: (months.size ? [...months].sort().reverse() : [monthKey(dataState.updatedAt)])
+        .map((key) => [key, formatMonthYear(new Date(`${key}-01T00:00:00`), lang)] as const),
+      plantComparisonYearOptions: years.size ? [...years].sort().reverse() : [String(dataState.updatedAt.getFullYear())],
+    };
+  }, [comparisonMonthChoice, comparisonYearChoice, comparisonPlantCache, comparisonSelection.plantIds, dataState.dailyRows, dataState.rows, dataState.updatedAt, lang]);
 
-  const plantComparisonYearOptions = useMemo(
-    () => [...new Set(dataState.rows.map((row) => String(row.date.getFullYear())))].sort((a, b) => Number(b) - Number(a)),
-    [dataState.rows],
-  );
+  const plantComparisonMonth = plantComparisonMonthOptions.some(([key]) => key === comparisonMonthChoice)
+    ? comparisonMonthChoice : plantComparisonMonthOptions[0][0];
+  const plantComparisonYear = plantComparisonYearOptions.includes(comparisonYearChoice)
+    ? comparisonYearChoice : plantComparisonYearOptions[0];
+  const comparisonPeriod = plantComparisonMode === "monthly" ? plantComparisonYear : plantComparisonMonth;
+  const currentComparison = useMemo(() => {
+    if (comparisonResult?.mode !== plantComparisonMode || comparisonResult.period !== comparisonPeriod
+      || !sameComparisonPlants(comparisonSelection.plantIds, comparisonResult.entries.map(({ plantId }) => plantId))) return null;
+    return {
+      ...comparisonResult,
+      entries: comparisonResult.entries.map(({ plantId, data }) => ({
+        plantId,
+        data: data ? { ...data, scopes: plantId === dataState.plantId ? dataState.scopes : dataState.readablePlantScopes[plantId] ?? [] } : undefined,
+      })),
+    };
+  }, [comparisonPeriod, comparisonResult, comparisonSelection.plantIds, dataState.plantId, dataState.scopes, dataState.readablePlantScopes, plantComparisonMode]);
+  const footerUpdatedAt = (viewMode === "comparison"
+    ? currentComparison?.entries.find(({ plantId }) => plantId === dataState.plantId)?.data?.sheetUpdatedAt
+    : undefined) ?? dataState.sheetUpdatedAt;
 
-  const runPlantComparison = async ({ forceReload = false, activePlant = activePlantComparison }: RunPlantComparisonOptions = {}) => {
-    const selectedPlantIds = [firstPlantId, secondPlantId].filter(Boolean);
-    const selectedPeriod = plantComparisonMode === "monthly" ? plantComparisonYear : plantComparisonMonth;
-    if (selectedPlantIds.length < 2 || !selectedPeriod) return;
+  const loadComparison = async (forceReload = false) => {
+    const ids = comparisonSelection.plantIds;
+    const cache = new Map(forceReload ? undefined : comparisonPlantCache);
+    const snapshots = await loadPlantComparisons(ids.filter((id) => !cache.has(id))).catch(() => []);
+    for (const snapshot of snapshots) cache.set(snapshot.plantId, snapshot);
 
+    setComparisonPlantCache(cache);
+    setComparisonResult({
+      mode: plantComparisonMode,
+      period: comparisonPeriod,
+      entries: ids.map((plantId) => ({ plantId, data: cache.get(plantId) })),
+    });
+  };
+
+  const runPlantComparison = async () => {
+    if (isPlantComparisonLoading || dataState.isRefreshing || comparisonSelection.plantIds.length < MIN_COMPARISON_PLANTS) return;
+    if (plantComparisonMode === "monthly") setPlantComparisonYear(comparisonPeriod);
+    else setPlantComparisonMonth(comparisonPeriod);
     setPlantComparisonLoading(true);
-    setComparisonError("");
-
     try {
-      const granularity = plantComparisonMode === "monthly" ? plantComparisonYear : "all";
-      const loadedPlants = await Promise.all(
-        selectedPlantIds.map((plantId) => ensureComparisonPlant(plantId, granularity, forceReload, activePlant)),
-      );
-      const plants = loadedPlants.filter((plant): plant is PlantComparison => Boolean(plant));
-      const hasSelectedPeriod = plants.every((plant) =>
-        plantComparisonMode === "monthly"
-          ? plant.rows.some((row) => String(row.date.getFullYear()) === plantComparisonYear)
-          : plant.dailyRows.some((row) => monthKey(row.date) === plantComparisonMonth),
-      );
-      if (!hasSelectedPeriod) {
-        throw new Error(
-          plantComparisonMode === "monthly"
-            ? "Selected year is not available for one of the plants"
-            : "Selected month is not available for one of the plants",
-        );
-      }
-      setComparisonResult({
-        mode: plantComparisonMode,
-        month: plantComparisonMonth,
-        year: plantComparisonYear,
-        plants,
-      });
-    } catch (error) {
-      setComparisonError(error instanceof Error ? error.message : "Could not load plant comparison");
+      await loadComparison();
     } finally {
       setPlantComparisonLoading(false);
     }
   };
 
   const handleRefresh = async () => {
-    const selectedPlantIds = [firstPlantId, secondPlantId].filter(Boolean);
-    const selectedPeriod = plantComparisonMode === "monthly" ? plantComparisonYear : plantComparisonMonth;
-    const resultPeriod = plantComparisonMode === "monthly" ? comparisonResult?.year : comparisonResult?.month;
-    const resultPlantIds = comparisonResult?.plants.map((plant) => plant.plantId) ?? [];
-    const isCurrentComparison =
-      comparisonResult?.mode === plantComparisonMode &&
-      resultPeriod === selectedPeriod &&
-      selectedPlantIds.length === resultPlantIds.length &&
-      selectedPlantIds.every((plantId, index) => resultPlantIds[index] === plantId);
-    const shouldRefreshComparison = viewMode === "comparison" && isCurrentComparison && selectedPlantIds.length >= 2 && Boolean(selectedPeriod);
-
-    const granularity = plantComparisonMode === "monthly" ? plantComparisonYear : "all";
-    if (shouldRefreshComparison) {
-      setPlantComparisonLoading(true);
-      setComparisonPlantCache({});
-      setComparisonError("");
-    }
-
-    const refreshedDataPromise = dataState.refresh();
-    const remotePlantPromises = shouldRefreshComparison
-      ? selectedPlantIds.map((plantId) => plantId === dataState.plantId ? Promise.resolve(undefined) : loadComparisonPlant(plantId, granularity))
-      : [];
-
-    if (!shouldRefreshComparison) {
-      await refreshedDataPromise;
+    if (isPlantComparisonLoading && viewMode === "comparison") return;
+    if (viewMode !== "comparison" || !currentComparison) {
+      if (await dataState.refresh()) {
+        setComparisonPlantCache(new Map());
+        setComparisonResult(null);
+      }
       return;
     }
 
+    setPlantComparisonLoading(true);
     try {
-      const [refreshedData, remotePlants] = await Promise.all([refreshedDataPromise, Promise.all(remotePlantPromises)]);
-      if (!refreshedData) return;
-
-      const activePlant = toPlantComparison(refreshedData);
-      const remotePlantById = new Map(remotePlants.filter((plant): plant is PlantComparison => Boolean(plant)).map((plant) => [plant.plantId, plant]));
-      const plants = selectedPlantIds
-        .map((plantId) => plantId === activePlant.plantId ? activePlant : remotePlantById.get(plantId))
-        .filter((plant): plant is PlantComparison => Boolean(plant));
-      const hasSelectedPeriod = plants.every((plant) =>
-        plantComparisonMode === "monthly"
-          ? plant.rows.some((row) => String(row.date.getFullYear()) === plantComparisonYear)
-          : plant.dailyRows.some((row) => monthKey(row.date) === plantComparisonMonth),
-      );
-      if (!hasSelectedPeriod) {
-        throw new Error(
-          plantComparisonMode === "monthly"
-            ? "Selected year is not available for one of the plants"
-            : "Selected month is not available for one of the plants",
-        );
-      }
-
-      setComparisonResult({
-        mode: plantComparisonMode,
-        month: plantComparisonMonth,
-        year: plantComparisonYear,
-        plants,
-      });
-    } catch (error) {
-      setComparisonError(error instanceof Error ? error.message : "Could not load plant comparison");
+      await loadComparison(true);
     } finally {
       setPlantComparisonLoading(false);
     }
@@ -3458,7 +3331,7 @@ function App({
               allRows={dataState.dailyRows}
               gridDays={gridDays}
               gridBounds={selectedDailyBounds}
-              onGridInfo={openGridInfo}
+              onChartInfo={openChartInfo}
               firstDay={firstDay}
               secondDay={secondDay}
               setFirstDay={setFirstDay}
@@ -3505,18 +3378,15 @@ function App({
             dataState.plantId,
             dataState.readablePlantIds,
             readablePlantOptions,
-            firstPlantId,
-            secondPlantId,
+            comparisonSelection,
             plantComparisonMode,
             plantComparisonMonth,
             plantComparisonMonthOptions,
             plantComparisonYear,
             plantComparisonYearOptions,
-            comparisonResult,
-            comparisonPlantCache,
-            activePlantComparison,
+            currentComparison,
+            dataState.isRefreshing,
             isPlantComparisonLoading,
-            comparisonError,
             t,
             currency,
             lang,
@@ -3527,22 +3397,19 @@ function App({
             <PlantComparisonSection
               activePlantId={dataState.plantId}
               availablePlantIds={readablePlantOptions}
-              firstPlantId={firstPlantId}
-              secondPlantId={secondPlantId}
+              selection={comparisonSelection}
               plantComparisonMode={plantComparisonMode}
               plantComparisonMonth={plantComparisonMonth}
               plantComparisonMonthOptions={plantComparisonMonthOptions}
               plantComparisonYear={plantComparisonYear}
               plantComparisonYearOptions={plantComparisonYearOptions}
-              setFirstPlantId={setFirstPlantId}
-              setSecondPlantId={setSecondPlantId}
+              onSelectionChange={setComparisonDraft}
               setPlantComparisonMode={setPlantComparisonMode}
               setPlantComparisonMonth={setPlantComparisonMonth}
               setPlantComparisonYear={setPlantComparisonYear}
               onCompare={runPlantComparison}
-              result={comparisonResult}
-              isLoading={isPlantComparisonLoading}
-              error={comparisonError}
+              result={currentComparison}
+              isLoading={isPlantComparisonLoading || dataState.isRefreshing}
               t={t}
               currency={currency}
               lang={lang}
@@ -3829,6 +3696,9 @@ function App({
             className="dashboard-chart-losses"
             title={t.losses}
             legend={[]}
+            infoLabel={t.lossesAbout}
+            infoDisabled={showPlaceholders}
+            onInfo={() => openChartInfo(t.lossesAbout, <LossesChartInfo lang={lang} />)}
             totalSummaryLoading={showPlaceholders}
             totalSummarySkeletonItemCount={3}
             totalSummary={{
@@ -3844,7 +3714,7 @@ function App({
             {showPlaceholders ? <ChartSkeleton variant="stacked" inspectorItemCount={3} inspectorProjectionToggle /> : <LossesMixChart rows={rows} estimateAsOf={monthlyEstimateAsOf} fixedBarDensity />}
           </ChartPanel>
           {showPlaceholders ? <GridStatePanelSkeleton /> : (
-            <GridStatePanel days={gridDays} bounds={selectedMonthBounds} period="monthly" onInfo={openGridInfo} />
+            <GridStatePanel days={gridDays} bounds={selectedMonthBounds} period="monthly" onInfo={openChartInfo} />
           )}
         </section>
         </div>
@@ -3932,30 +3802,9 @@ function App({
           />;
         })() : null}
         {infoModalContent && (
-          <div className="modal-backdrop" role="presentation" onMouseDown={() => setInfoModal(null)}>
-            <section
-              className="info-modal modal-card"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="kpi-info-title"
-              onMouseDown={(event) => event.stopPropagation()}
-            >
-              <div className="section-heading modal-heading">
-                <div>
-                  <h2 id="kpi-info-title">{infoModalContent.title}</h2>
-                </div>
-                <button type="button" className="icon-button info-modal-close-top" onClick={() => setInfoModal(null)} aria-label={t.close}>
-                  <X size={18} />
-                </button>
-              </div>
-              <div className="info-modal-body">{infoModalContent.body}</div>
-              <div className="info-modal-actions">
-                <button type="button" className="icon-button" onClick={() => setInfoModal(null)} aria-label={t.close}>
-                  <X size={18} />
-                </button>
-              </div>
-            </section>
-          </div>
+          <InfoPopup title={infoModalContent.title} closeLabel={t.close} onClose={() => setInfoModal(null)}>
+            {infoModalContent.body}
+          </InfoPopup>
         )}
         {documentsModalRow && (
           <DocumentsModal
@@ -4009,7 +3858,7 @@ function App({
             {showPlaceholders ? (
               <SkeletonText width="130px" />
             ) : (
-              `${t.updated}${lang === "en" ? " on" : ""} ${dataState.sheetUpdatedAt ? formatDateTimeLabel(dataState.sheetUpdatedAt, lang) : "-"}`
+              `${t.updated}${lang === "en" ? " on" : ""} ${footerUpdatedAt ? formatDateTimeLabel(footerUpdatedAt, lang) : "-"}`
             )}
           </span>
         </footer>
@@ -5224,7 +5073,7 @@ function MonthlyPageSkeletonTail() {
         <ChartPanelSkeleton className="dashboard-chart-import" chartSkeletonVariant="stacked" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorProjectionToggle totalSummaryItemCount={3} />
       </section>
       <section className="chart-grid">
-        <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorProjectionToggle totalSummaryItemCount={3} />
+        <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorProjectionToggle totalSummaryItemCount={3} />
         <GridStatePanelSkeleton />
       </section>
       </div>
@@ -5252,7 +5101,7 @@ function DailyPageSkeleton() {
       <section id="finance" className="chart-grid">
         <ChartPanelSkeleton className="dashboard-chart-consumption" chartSkeletonVariant="paired" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />
         <ChartPanelSkeleton className="dashboard-chart-import" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
-        <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
+        <ChartPanelSkeleton className="dashboard-chart-losses" chartSkeletonVariant="stacked" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} totalSummaryItemCount={3} />
         <GridStatePanelSkeleton />
       </section>
       </div>
@@ -5270,7 +5119,7 @@ function DailyPageSkeleton() {
 }
 
 function GridStatePanelSkeleton() {
-  return <ChartPanelSkeleton className="dashboard-chart-grid" chartSkeletonVariant="stacked" hasLegend={false} hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />;
+  return <ChartPanelSkeleton className="dashboard-chart-grid" chartSkeletonVariant="stacked" hasLegend={false} hasHeaderInfo hasTotalSummary inspectorItemCount={3} inspectorColumnCount={2} totalSummaryItemCount={3} totalSummaryColumnCount={2} />;
 }
 
 function PeriodActionsSkeleton() {
@@ -5293,7 +5142,6 @@ function PlantComparisonPageSkeleton() {
         <SkeletonText width="190px" height="42px" />
       </div>
       <div className="plant-comparison-controls">
-        <SkeletonText width="100%" height="62px" />
         <SkeletonText width="100%" height="62px" />
         <SkeletonText width="100%" height="62px" />
         <SkeletonText width="116px" height="42px" />
@@ -5816,22 +5664,19 @@ function DataTableSkeleton({ rowCount = 12 }: DataTableSkeletonProps) {
 function PlantComparisonSection({
   activePlantId,
   availablePlantIds,
-  firstPlantId,
-  secondPlantId,
+  selection,
   plantComparisonMode,
   plantComparisonMonth,
   plantComparisonMonthOptions,
   plantComparisonYear,
   plantComparisonYearOptions,
-  setFirstPlantId,
-  setSecondPlantId,
+  onSelectionChange,
   setPlantComparisonMode,
   setPlantComparisonMonth,
   setPlantComparisonYear,
   onCompare,
   result,
   isLoading,
-  error,
   t,
   currency,
   lang,
@@ -5839,54 +5684,40 @@ function PlantComparisonSection({
 }: {
   readonly activePlantId: string;
   readonly availablePlantIds: readonly string[];
-  readonly firstPlantId: string;
-  readonly secondPlantId: string;
+  readonly selection: PlantComparisonSelection;
   readonly plantComparisonMode: PlantComparisonMode;
   readonly plantComparisonMonth: string;
-  readonly plantComparisonMonthOptions: readonly [string, string][];
+  readonly plantComparisonMonthOptions: readonly (readonly [string, string])[];
   readonly plantComparisonYear: string;
   readonly plantComparisonYearOptions: readonly string[];
-  readonly setFirstPlantId: (plantId: string) => void;
-  readonly setSecondPlantId: (plantId: string) => void;
+  readonly onSelectionChange: (selection: PlantComparisonSelection) => void;
   readonly setPlantComparisonMode: (mode: PlantComparisonMode) => void;
   readonly setPlantComparisonMonth: (month: string) => void;
   readonly setPlantComparisonYear: (year: string) => void;
   readonly onCompare: () => void;
   readonly result: PlantComparisonResult | null;
   readonly isLoading: boolean;
-  readonly error: string;
   readonly t: Record<string, string>;
   readonly currency: Currency;
   readonly lang: Lang;
   readonly onDeltaInfo: (title: string, body: React.ReactNode) => void;
 }) {
-  const displayedResult = result?.mode === plantComparisonMode ? result : null;
-  const updatedAtByPlant = new Map(displayedResult?.plants.map((plant) => [plant.plantId, plant.sheetUpdatedAt] as const) ?? []);
-  const updateLabel = (plantId: string) => {
-    const updatedAt = updatedAtByPlant.get(plantId);
-    if (!updatedAt) return "";
-    const prefix = lang === "uk" ? "оновлено" : "updated at";
-    return `(${prefix} ${formatDateTimeLabel(updatedAt, lang)})`;
-  };
-  const firstPlantUpdateLabel = updateLabel(firstPlantId);
-  const secondPlantUpdateLabel = updateLabel(secondPlantId);
   const compareDisabled =
     isLoading ||
-    !firstPlantId ||
-    !secondPlantId ||
+    selection.plantIds.length < MIN_COMPARISON_PLANTS ||
     (plantComparisonMode === "monthly" ? !plantComparisonYear : !plantComparisonMonth);
-  const plantOptionLabel = (plantId: string) => `${plantId}${plantId === activePlantId ? ` (${t.activePlant})` : ""}`;
 
   return (
     <div className="plant-comparison-view">
-      <section className="plant-comparison-section">
+      <section className="plant-comparison-section" aria-busy={isLoading}>
       <div className="section-heading">
         <div>
-          <p>{t.comparisonHint}</p>
+          <h2>{t.plantComparison}</h2>
         </div>
         <div className="segmented plant-comparison-mode" aria-label={t.plantComparison}>
           {(["monthly", "daily"] as PlantComparisonMode[]).map((mode) => (
-            <button key={mode} type="button" className={plantComparisonMode === mode ? "selected" : ""} onClick={() => setPlantComparisonMode(mode)}>
+            <button key={mode} type="button" disabled={isLoading} className={plantComparisonMode === mode ? "selected" : ""}
+              aria-pressed={plantComparisonMode === mode} onClick={() => setPlantComparisonMode(mode)}>
               {mode === "daily" ? t.compareDaily : t.compareMonthly}
             </button>
           ))}
@@ -5897,7 +5728,7 @@ function PlantComparisonSection({
           <label>
             <span>{t.compareYear}</span>
             <div className="plant-comparison-select-wrap">
-              <select value={plantComparisonYear} onChange={(event) => setPlantComparisonYear(event.target.value)}>
+              <select value={plantComparisonYear} disabled={isLoading} onChange={(event) => setPlantComparisonYear(event.target.value)}>
                 {plantComparisonYearOptions.map((year) => (
                   <option key={year} value={year}>
                     {year}
@@ -5910,7 +5741,7 @@ function PlantComparisonSection({
           <label>
             <span>{t.compareMonth}</span>
             <div className="plant-comparison-select-wrap">
-              <select value={plantComparisonMonth} onChange={(event) => setPlantComparisonMonth(event.target.value)}>
+              <select value={plantComparisonMonth} disabled={isLoading} onChange={(event) => setPlantComparisonMonth(event.target.value)}>
                 {plantComparisonMonthOptions.map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -5920,96 +5751,68 @@ function PlantComparisonSection({
             </div>
           </label>
         )}
-        <label>
-          <span>
-            {t.compareFirstPlant}
-            {firstPlantUpdateLabel ? <small className="plant-comparison-update-label"> {firstPlantUpdateLabel}</small> : null}
-          </span>
-          <div className="plant-comparison-select-wrap">
-            <select value={firstPlantId} onChange={(event) => setFirstPlantId(event.target.value)}>
-              {availablePlantIds.map((plantId) => (
-                <option key={plantId} value={plantId}>
-                  {plantOptionLabel(plantId)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </label>
-        <label>
-          <span>
-            {t.compareSecondPlant}
-            {secondPlantUpdateLabel ? <small className="plant-comparison-update-label"> {secondPlantUpdateLabel}</small> : null}
-          </span>
-          <div className="plant-comparison-select-wrap">
-            <select value={secondPlantId} onChange={(event) => setSecondPlantId(event.target.value)}>
-              {availablePlantIds.map((plantId) => (
-                <option key={plantId} value={plantId}>
-                  {plantOptionLabel(plantId)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </label>
+        <ComparisonPlantPicker available={availablePlantIds} activeId={activePlantId} selection={selection}
+          lang={lang} disabled={isLoading} onChange={onSelectionChange} />
         <button
           type="button"
           className="compare-action-button"
           onClick={onCompare}
           disabled={compareDisabled}
         >
-          <GitCompareArrows size={16} />
-          <span>{isLoading ? "..." : t.compare}</span>
+          {isLoading ? <RefreshCw size={16} className="is-spinning" aria-hidden="true" /> : <GitCompareArrows size={16} aria-hidden="true" />}
+          <span>{t.compare}</span>
         </button>
       </div>
-      {error ? <small className="negative">{error}</small> : null}
       </section>
-      <PlantPeriodComparisonCharts
-        plants={displayedResult?.plants ?? []}
-        mode={plantComparisonMode}
-        period={plantComparisonMode === "monthly" ? displayedResult?.year ?? "" : displayedResult?.month ?? ""}
+      {result ? <PlantPeriodComparisonCharts
+        entries={result.entries}
+        mode={result.mode}
+        period={result.period}
+        activePlantId={activePlantId}
+        referenceId={selection.referenceId}
         t={t}
         currency={currency}
         lang={lang}
         onDeltaInfo={onDeltaInfo}
-      />
+      /> : null}
     </div>
   );
 }
 
 function PlantPeriodComparisonCharts({
-  plants,
+  entries,
   mode,
   period,
+  activePlantId,
+  referenceId,
   t,
   currency,
   lang,
   onDeltaInfo,
 }: {
-  readonly plants: readonly PlantComparison[];
+  readonly entries: readonly PlantComparisonEntry[];
   readonly mode: PlantComparisonMode;
   readonly period: string;
+  readonly activePlantId: string;
+  readonly referenceId: string;
   readonly t: Record<string, string>;
   readonly currency: Currency;
   readonly lang: Lang;
   readonly onDeltaInfo: (title: string, body: React.ReactNode) => void;
 }) {
-  if (!plants.length || !period) return null;
-
-  const periodPlants = plants.map((plant) => ({
-    plantId: plant.plantId,
-    projection: plant.projection,
-    projectionIssue: plant.projectionIssue,
-    launchDate: plant.launchDate,
-    capacityKwp: plant.capacityKwp,
-    modules: plant.modules,
-    pvs: plant.pvs,
-    scopes: plant.scopes,
-    rows:
+  const periodPlants = entries.map(({ data, plantId }, index) => ({
+    ...data,
+    plantId,
+    color: comparisonColors[index],
+    pvs: data?.pvs ?? [],
+    scopes: data?.scopes ?? [],
+    readFailed: !data,
+    rows: data ? (
       mode === "monthly"
-        ? plant.rows.filter((row) => String(row.date.getFullYear()) === period)
-        : plant.dailyRows.filter((row) => monthKey(row.date) === period),
+        ? data.rows.filter((row) => String(row.date.getFullYear()) === period)
+        : data.dailyRows.filter((row) => monthKey(row.date) === period)
+    ) : [],
   }));
-
-  if (!periodPlants.some((plant) => plant.rows.length)) return null;
 
   const items = [
     {
@@ -6043,7 +5846,7 @@ function PlantPeriodComparisonCharts({
     },
     {
       title: t.losses,
-      value: (row: MonthRow) => lossesTotal(row),
+      value: (row: MonthRow) => row.lossesDay === undefined || row.lossesNight === undefined ? undefined : lossesTotal(row),
       format: (value: number) => formatKwh(value, lang),
       unit: energyUnit(lang),
       higherIsBetter: false,
@@ -6073,16 +5876,18 @@ function PlantPeriodComparisonCharts({
     },
   ];
 
+  const updatedPlants = periodPlants.filter((plant) => plant.plantId !== activePlantId && plant.sheetUpdatedAt);
   return (
     <>
     {periodPlants.some((plant) => plant.projectionIssue === "invalid-history")
       ? <div className="notice projection-warning">{t.invalidPvHistory}</div>
       : null}
-    <section className="chart-grid plant-comparison-chart-grid">
+    {periodPlants.some((plant) => plant.rows.length) ? <section className="chart-grid plant-comparison-chart-grid">
       {items.map((item) => (
         <PlantPeriodLineChart
           key={item.title}
           plants={periodPlants}
+          referenceId={referenceId}
           mode={mode}
           value={item.value}
           format={item.format}
@@ -6096,15 +5901,22 @@ function PlantPeriodComparisonCharts({
           onDeltaInfo={onDeltaInfo}
         />
       ))}
-    </section>
+    </section> : <div className="notice">{periodPlants.every((plant) => plant.readFailed) ? t.comparisonReadFailed : t.comparisonNoData}</div>}
+    {updatedPlants.length ? <div className="comparison-updates">
+      <span>{t.updated}:</span>
+      <ul>{updatedPlants.map(({ plantId, sheetUpdatedAt }) => (
+        <li key={plantId}>{plantId} · {sheetUpdatedAt && formatDateTimeLabel(sheetUpdatedAt, lang)}</li>
+      ))}</ul>
+    </div> : null}
     </>
   );
 }
 
-const comparisonLineColors = [colors.amber, colors.blue];
+const comparisonColors = [colors.amber, colors.blue, colors.green, colors.rose, colors.indigo] as const;
 
 function PlantPeriodLineChart({
   plants,
+  referenceId,
   mode,
   value,
   format,
@@ -6119,6 +5931,8 @@ function PlantPeriodLineChart({
 }: {
   readonly plants: readonly {
     readonly plantId: string;
+    readonly color: string;
+    readonly readFailed: boolean;
     readonly rows: readonly MonthRow[];
     readonly launchDate?: Date;
     readonly capacityKwp?: number;
@@ -6128,8 +5942,9 @@ function PlantPeriodLineChart({
     readonly projection?: ProductionProjection | null;
     readonly projectionIssue?: DataState["projectionIssue"];
   }[];
+  readonly referenceId: string;
   readonly mode: PlantComparisonMode;
-  readonly value: (row: MonthRow) => number;
+  readonly value: (row: MonthRow) => number | undefined;
   readonly format: (value: number) => string;
   readonly unit: string;
   readonly higherIsBetter: boolean;
@@ -6142,9 +5957,11 @@ function PlantPeriodLineChart({
 }) {
   const isMobile = useMediaQuery("(max-width: 820px)");
   const periodKeys = useMemo(() => {
-    const keys = [...new Set(plants.flatMap((plant) => plant.rows.map((row) => dateKey(row.date))))].sort();
+    const observed = plants.flatMap((plant) => plant.rows.map((row) => dateKey(row.date))).sort();
+    const keys = calendarPeriods([observed[0] ?? "", observed.at(-1) ?? ""], mode)
+      .map((key) => mode === "monthly" ? `${key}-01` : key);
     return isMobile ? keys.reverse() : keys;
-  }, [isMobile, plants]);
+  }, [isMobile, mode, plants]);
   const latestPeriod = [...periodKeys].sort().at(-1);
   const [chartScrollRef, chartViewportWidth] = useDesktopChartEndScroll(
     isMobile,
@@ -6160,7 +5977,8 @@ function PlantPeriodLineChart({
   const innerH = height - pad.top - pad.bottom;
   const band = dimensions.band;
   const plotStart = dimensions.plotStart;
-  const values = plants.flatMap((plant) => plant.rows.map(value)).filter((item) => Number.isFinite(item));
+  const values = plants.flatMap((plant) => plant.rows.map(value))
+    .filter((item): item is number => item !== undefined && Number.isFinite(item));
   const usesMwhAxis = unit === energyUnit(lang) && values.some(shouldDisplayMwh);
   const rawMin = Math.min(...values, 0);
   const rawMax = Math.max(...values, 1);
@@ -6186,103 +6004,80 @@ function PlantPeriodLineChart({
     ),
     [plants],
   );
-  const deltaByPeriod = useMemo(
-    () =>
-      new Map(
-        periodKeys.map((periodKey) => {
-          const [firstPlant, secondPlant] = plants;
-          const firstRow = firstPlant ? rowByPlantAndDay.get(firstPlant.plantId)?.get(periodKey) : undefined;
-          const secondRow = secondPlant ? rowByPlantAndDay.get(secondPlant.plantId)?.get(periodKey) : undefined;
-          if (!firstRow || !secondRow) return [periodKey, null] as const;
-
-          return [periodKey, value(firstRow) - value(secondRow)] as const;
-        }),
-    ),
-    [periodKeys, plants, rowByPlantAndDay, value],
-  );
+  const tablePlants = useMemo(() => [...plants].sort((a, b) =>
+    Number(b.plantId === referenceId) - Number(a.plantId === referenceId)), [plants, referenceId]);
   const inspectors = useMemo(
     () =>
       new Map(
         periodKeys.map((periodKey) => {
           const date = new Date(`${periodKey}T00:00:00`);
-          const delta = deltaByPeriod.get(periodKey);
-          const [firstPlant, secondPlant] = plants;
-          const firstRow = firstPlant ? rowByPlantAndDay.get(firstPlant.plantId)?.get(periodKey) : undefined;
-          const secondRow = secondPlant ? rowByPlantAndDay.get(secondPlant.plantId)?.get(periodKey) : undefined;
-          const displayDelta = typeof delta === "number" && Number.isFinite(delta) ? comparisonDisplayDelta(delta, invertDeltaSign) : undefined;
-          const firstExpected = firstPlant && firstRow
-            ? expectedProductionForRow(firstRow, firstPlant.projection, firstPlant.launchDate)
-            : undefined;
-          const secondExpected = secondPlant && secondRow
-            ? expectedProductionForRow(secondRow, secondPlant.projection, secondPlant.launchDate)
-            : undefined;
-          const deltaInfo = capacityContext && typeof delta === "number" && Number.isFinite(delta) && firstPlant && secondPlant && firstRow && secondRow
-            ? (
-              <ProductionCapacityInfo
-                firstLabel={firstPlant.plantId}
-                secondLabel={secondPlant.plantId}
-                firstProduction={value(firstRow)}
-                secondProduction={value(secondRow)}
-                firstCapacity={dateWeightedProjectionCapacity([firstRow], firstPlant.projection, firstPlant.launchDate) ?? firstPlant.capacityKwp}
-                secondCapacity={dateWeightedProjectionCapacity([secondRow], secondPlant.projection, secondPlant.launchDate) ?? secondPlant.capacityKwp}
-                firstExpected={firstExpected}
-                secondExpected={secondExpected}
-                firstPvs={firstPlant.pvs}
-                secondPvs={secondPlant.pvs}
-                firstScopes={firstPlant.scopes}
-                secondScopes={secondPlant.scopes}
-                lang={lang}
-              />
-            )
-            : undefined;
+          const reference = rowByPlantAndDay.get(referenceId)?.get(periodKey);
           return [
             periodKey,
             {
               month: mode === "monthly" ? formatMonthYear(date, lang) : formatDayLabel(date, lang),
               hideHeader: true,
-              deltaInFooter: true,
-              deltaLabel: i18n[lang].delta,
               columnWidths: ["40%", "60%"],
-              delta: typeof displayDelta === "number"
-                ? `${secondRow ? `${formatSignedPercentFromDelta(displayDelta, value(secondRow))}, ` : ""}${formatSignedValue(displayDelta, format)}`
-                : undefined,
-              deltaTone: typeof delta === "number" && Number.isFinite(delta) ? comparisonDeltaTone(delta, higherIsBetter) : undefined,
-              deltaInfoTitle: deltaInfo ? `${metricTitle} · ${mode === "monthly" ? formatMonthYear(date, lang) : formatDayLabel(date, lang)}` : undefined,
-              deltaInfo,
-              items: plants.map((plant, index) => {
+              items: tablePlants.map((plant) => {
                 const row = rowByPlantAndDay.get(plant.plantId)?.get(periodKey);
+                const actual = row ? value(row) : undefined;
+                const isReference = plant.plantId === referenceId;
+                const delta = isReference ? undefined : comparisonMetricDelta(actual, reference ? value(reference) : undefined);
                 return {
                   label: plant.plantId,
-                  value: row ? format(value(row)) : "-",
-                  color: comparisonLineColors[index % comparisonLineColors.length],
+                  subLabel: isReference ? i18n[lang].comparisonReference : undefined,
+                  value: actual !== undefined && Number.isFinite(actual) ? format(actual)
+                    : plant.readFailed ? i18n[lang].comparisonReadFailed : i18n[lang].comparisonNoData,
+                  valueDelta: delta ? {
+                    text: [
+                      delta.percent === undefined ? undefined : formatSignedPercent(comparisonDisplayDelta(delta.percent, invertDeltaSign)),
+                      formatSignedValue(comparisonDisplayDelta(delta.change, invertDeltaSign), format),
+                    ].filter(Boolean).join(", "),
+                    tone: comparisonDeltaTone(delta.change, higherIsBetter),
+                    title: `${i18n[lang].delta} · ${i18n[lang].comparisonReference}: ${referenceId}`,
+                  } : undefined,
+                  color: plant.color,
                 };
               }),
             },
           ];
         }),
       ),
-    [capacityContext, deltaByPeriod, format, higherIsBetter, invertDeltaSign, lang, metricTitle, mode, periodKeys, plants, rowByPlantAndDay, value],
+    [format, higherIsBetter, invertDeltaSign, lang, mode, periodKeys, referenceId, rowByPlantAndDay, tablePlants, value],
   );
   const { selection, selectedKey: selectedPeriod, target } = useChartInspector(inspectors, latestPeriod);
-  const selectedInfo = capacityContext && selection?.deltaInfo
-    ? {
-      title: selection.deltaInfoTitle ?? selection.month,
-      body: selection.deltaInfo,
-    }
-    : undefined;
+  const openProductionDetails = () => {
+    if (!selection || !selectedPeriod) return;
+    const readings = tablePlants.map((plant) => {
+      const row = rowByPlantAndDay.get(plant.plantId)?.get(selectedPeriod);
+      return {
+        plantId: plant.plantId,
+        color: plant.color,
+        actual: row?.production,
+        capacity: row
+          ? dateWeightedProjectionCapacity([row], plant.projection, plant.launchDate) ?? plant.capacityKwp
+          : undefined,
+        expected: row ? expectedProductionForRow(row, plant.projection, plant.launchDate) : undefined,
+        pvs: plant.pvs,
+        scopes: plant.scopes,
+      };
+    });
+    onDeltaInfo(`${metricTitle} · ${selection.month}`,
+      <ProductionCapacityInfo readings={readings} referenceId={referenceId} mode={mode} lang={lang} />);
+  };
 
   return (
     <article className="plant-comparison-chart chart-panel">
       <div className="chart-head chart-head-without-legend">
         <div className="chart-title">
           <h2>{metricTitle}</h2>
-          {selectedInfo ? (
+          {capacityContext && selection ? (
             <div className="chart-title-actions">
               <button
                 type="button"
                 className="chart-summary-info-button chart-panel-info-button"
                 aria-label={lang === "uk" ? "Деталі генерації" : "Production details"}
-                onClick={() => onDeltaInfo(selectedInfo.title, selectedInfo.body)}
+                onClick={openProductionDetails}
               >
                 <Info size={14} />
               </button>
@@ -6304,26 +6099,30 @@ function PlantPeriodLineChart({
               ))}
             </g>
           {min < 0 && max > 0 ? <line className="plant-line-zero" x1={pad.left} x2={width - pad.right} y1={y(0)} y2={y(0)} /> : null}
-          {plants.map((plant, plantIndex) => {
-            const points = plant.rows
-              .filter((row) => periodKeys.includes(dateKey(row.date)))
-              .map((row) => ({ row, x: x(dateKey(row.date)), y: y(value(row)), value: value(row) }))
-              .sort((first, second) => periodKeys.indexOf(dateKey(first.row.date)) - periodKeys.indexOf(dateKey(second.row.date)));
-            const path = points.map((point, index) => `${index === 0 ? "M" : "L"} ${point.x} ${point.y}`).join(" ");
-            const color = comparisonLineColors[plantIndex % comparisonLineColors.length];
+          {plants.map((plant) => {
+            const points = periodKeys.map((key, index) => {
+              const row = rowByPlantAndDay.get(plant.plantId)?.get(key);
+              const actual = row ? value(row) : undefined;
+              return actual !== undefined && Number.isFinite(actual)
+                ? { key, x: plotStart + index * band + band / 2, y: y(actual) }
+                : undefined;
+            });
+            const path = points.map((point, index) => point
+              ? `${points[index - 1] ? "L" : "M"} ${point.x} ${point.y}` : "").join(" ");
             return (
               <g key={plant.plantId}>
-                <path d={path} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                {points.map((point) => {
-                  const day = dateKey(point.row.date);
+                {path.trim() ? <path d={path} fill="none" stroke={plant.color}
+                  strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" /> : null}
+                {points.map((point, index) => {
+                  if (!point || (point.key !== selectedPeriod && (points[index - 1] || points[index + 1]))) return null;
                   return (
                     <circle
-                      key={`${plant.plantId}-${point.row.month}`}
+                      key={point.key}
                       className="plant-line-dot"
                       cx={point.x}
                       cy={point.y}
-                      r={selectedPeriod === day ? "5.5" : "4"}
-                      fill={color}
+                      r={point.key === selectedPeriod ? "4.5" : "3"}
+                      fill={plant.color}
                     />
                   );
                 })}
@@ -6696,6 +6495,11 @@ interface ChartInspectorItem {
   readonly label: string;
   readonly subLabel?: string;
   readonly value: React.ReactNode;
+  readonly valueDelta?: {
+    readonly text: string;
+    readonly tone: string;
+    readonly title: string;
+  };
   readonly cells?: readonly React.ReactNode[];
   readonly cellTitles?: readonly (string | undefined)[];
   readonly cellClassNames?: readonly (string | undefined)[];
@@ -6941,9 +6745,11 @@ function ChartInspector({
           {selection.items.map((actual, rowIndex) => {
             const projected = projectedItems?.[rowIndex]
             const item = showProjected && projected ? projected : actual
+            const valueDelta = columns.length ? undefined : item.valueDelta
             return (
-              <tr key={`${actual.label}-${actual.color}`}>
-                <th scope="row">
+              <React.Fragment key={`${actual.label}-${actual.color}`}>
+              <tr>
+                <th scope="row" rowSpan={valueDelta ? 2 : undefined}>
                   <span className="chart-inspector-label">
                     <i style={{ background: item.color }} />
                     <span className={`chart-inspector-label-text${item.subLabel ? " has-sub-label" : ""}`}>
@@ -6962,8 +6768,14 @@ function ChartInspector({
                         />
                       </td>
                     ))
-                  : <td><ChartInspectorModeSlot actual={actual.value} projected={projected?.value} showProjected={showProjected} /></td>}
+                  : <td>
+                      <ChartInspectorModeSlot actual={actual.value} projected={projected?.value} showProjected={showProjected} />
+                    </td>}
               </tr>
+              {valueDelta ? <tr className="comparison-delta-row">
+                <td className={valueDelta.tone} title={valueDelta.title} aria-label={`${valueDelta.title}: ${valueDelta.text}`}>{valueDelta.text}</td>
+              </tr> : null}
+              </React.Fragment>
             )
           })}
         </tbody>
@@ -7836,7 +7648,15 @@ function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((tick) => max * tick);
   const bar = STACKED_CHART_BAR_WIDTH;
   return (
-    <ChartPanel className="dashboard-chart-grid" title={t.gridOutages} legend={[]} totalSummary={totalSummary} headerActions={headerActions}>
+    <ChartPanel className="dashboard-chart-grid" title={t.gridOutages} legend={[]} totalSummary={totalSummary} headerActions={headerActions}
+      infoLabel={t.gridOutagesInfo}
+      onInfo={() => onInfo(t.gridOutagesInfo, (
+        <div className="info-stack">
+          <p>{t.gridOutagesExternal}</p>
+          <p>{t.gridOutagesInternal}</p>
+          <p>{t.gridOutagesSource}</p>
+        </div>
+      ))}>
       <div className="fixed-axis-chart-wrap">
         <FixedChartAxis ticks={ticks} topForValue={(value) => 100 - (value / max) * 100} />
         <div className={chartScrollClassName(periods.length, true)} ref={scrollRef}>
@@ -8073,6 +7893,21 @@ function ConsumptionMixChart({
   );
 }
 
+function LossesChartInfo({ lang }: { readonly lang: Lang }) {
+  const t = i18n[lang];
+  return (
+    <div className="info-stack">
+      <p>{t.lossesMathSource}</p>
+      <section className="info-modal-section">
+        <h3>{t.lossesMathFormula}</h3>
+        <p>{t.lossesMathIn}</p>
+        <p>{t.lossesMathOut}</p>
+      </section>
+      <p>{t.lossesInfo}</p>
+    </div>
+  );
+}
+
 function LossesMixChart({
   rows,
   estimateAsOf,
@@ -8208,7 +8043,7 @@ function DailyDashboard({
   allRows,
   gridDays,
   gridBounds,
-  onGridInfo,
+  onChartInfo,
   firstDay,
   secondDay,
   setFirstDay,
@@ -8242,7 +8077,7 @@ function DailyDashboard({
   readonly allRows: readonly MonthRow[];
   readonly gridDays: readonly GridHistoryDay[];
   readonly gridBounds: DateBounds;
-  readonly onGridInfo: (title: string, body: React.ReactNode) => void;
+  readonly onChartInfo: (title: string, body: React.ReactNode) => void;
   readonly firstDay: string;
   readonly secondDay: string;
   readonly setFirstDay: React.Dispatch<React.SetStateAction<string>>;
@@ -8311,7 +8146,7 @@ function DailyDashboard({
     () => sumRowsFromUah(selectedRows, (row) => row.electricitySavings, currency),
     [currency, selectedRows],
   );
-  const gridPanel = <GridStatePanel days={gridDays} bounds={gridBounds} period="daily" onInfo={onGridInfo}
+  const gridPanel = <GridStatePanel days={gridDays} bounds={gridBounds} period="daily" onInfo={onChartInfo}
     headerActions={!allRows.length && gridDays.length > 0
       ? <RecordsButton lang={lang} onClick={onRecordsOpen} isOpen={isRecordsOpen} /> : undefined} />;
   if (!allRows.length) {
@@ -8503,6 +8338,8 @@ function DailyDashboard({
           className="dashboard-chart-losses"
           title={t.losses}
           legend={[]}
+          infoLabel={t.lossesAbout}
+          onInfo={() => onChartInfo(t.lossesAbout, <LossesChartInfo lang={lang} />)}
           totalSummary={{
             month: t.totals,
             columns: [t.value],
@@ -8591,36 +8428,10 @@ function PeriodCompareModal({
   const title = period === "monthly" ? t.compareMonths : t.compareDays;
   const firstLabel = period === "monthly" ? t.firstMonth : t.firstDay;
   const secondLabel = period === "monthly" ? t.secondMonth : t.secondDay;
-  const titleId = `${period}-compare-title`;
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [isOpen, setOpen]);
-
   if (!isOpen) return null;
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={() => setOpen(false)}>
-      <section
-        className="daily-compare modal-card"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <div className="section-heading modal-heading">
-          <div>
-            <h2 id={titleId}>{title}</h2>
-          </div>
-          <button type="button" className="icon-button" onClick={() => setOpen(false)} aria-label={t.close}>
-            <X size={18} />
-          </button>
-        </div>
+    <InfoPopup title={title} closeLabel={t.close} onClose={() => setOpen(false)}>
         <div className="daily-compare-dates">
           <label className="daily-compare-date">
             <span>{firstLabel}</span>
@@ -8646,8 +8457,7 @@ function PeriodCompareModal({
         {first && second ? (
           <PeriodCompareTable first={first} second={second} period={period} t={t} currency={currency} lang={lang} />
         ) : null}
-      </section>
-    </div>
+    </InfoPopup>
   );
 }
 

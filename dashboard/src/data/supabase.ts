@@ -70,20 +70,23 @@ interface TariffRecord {
   readonly updated_at?: string
 }
 
-interface ApiResponse {
-  readonly ok: boolean
-  readonly message?: string
-  readonly documentUrl?: string
-  readonly plant?: PlantRecord
+interface PlantSnapshot {
+  readonly plant: PlantRecord
   readonly days?: readonly DayRecord[]
   readonly months?: readonly MonthRecord[]
   readonly tariffs?: readonly TariffRecord[]
-  readonly reads?: Readonly<Record<string, readonly string[]>> | readonly string[]
-  readonly records?: readonly DayRecord[] | readonly MonthRecord[]
   readonly projection?: ProductionProjectionRecord | null
   readonly projectionIssue?: ProjectionIssue
+}
+
+interface ApiResponse extends Partial<PlantSnapshot> {
+  readonly ok: boolean
+  readonly message?: string
+  readonly documentUrl?: string
+  readonly reads?: Readonly<Record<string, readonly string[]>> | readonly string[]
   readonly spendings?: readonly PlantSpendingRecord[]
   readonly gridDays?: readonly GridHistoryDay[]
+  readonly comparison?: readonly PlantSnapshot[]
 }
 
 interface ProductionProjectionRecord {
@@ -134,64 +137,44 @@ export async function getMonthDocumentUrl(path: string): Promise<string> {
 export async function loadDashboardData(): Promise<LoadedData> {
   assertConfig()
 
-  const { plant, months, days, tariffs, reads, projection, projectionIssue, spendings, gridDays } = await fetchDashboardData()
-  const readablePlantScopes = normalizeReadablePlantScopes(reads)
-  const loaded = toLoadedPlant({ plant, months, days, tariffs, projection, projectionIssue })
+  const currentPlantId = plantId()
+  const url = new URL(apiUrl())
+  if (currentPlantId) url.searchParams.set('plant', currentPlantId)
+  const data = await dashboardRequest(url)
+  if (!data.plant) throw new Error(currentPlantId ? `Plant "${currentPlantId}" was not returned` : 'Default plant was not returned')
+
+  const readablePlantScopes = normalizeReadablePlantScopes(data.reads ?? {})
+  const loaded = toLoadedPlant({ ...data, plant: data.plant })
 
   return {
     ...loaded,
-    readablePlantIds: readablePlantIds(readablePlantScopes, plant.id),
+    readablePlantIds: readablePlantIds(readablePlantScopes, loaded.plantId),
     readablePlantScopes,
-    scopes: currentPlantScopes(readablePlantScopes, plant.id),
-    spendings: spendings.map(toPlantSpending),
-    gridDays,
+    scopes: currentPlantScopes(readablePlantScopes, loaded.plantId),
+    spendings: Array.isArray(data.spendings) ? data.spendings.map(toPlantSpending) : [],
+    gridDays: Array.isArray(data.gridDays) ? data.gridDays : undefined,
   }
 }
 
-export async function loadPlantData(plantId: string): Promise<PlantComparison> {
+export async function loadPlantComparisons(plantIds: readonly string[]): Promise<readonly PlantComparison[]> {
+  if (!plantIds.length) return []
   assertConfig()
 
-  const { plant, months, days, tariffs, projection, projectionIssue } = await fetchDashboardData(plantId)
-
-  return toLoadedPlant({ plant, months, days, tariffs, projection, projectionIssue })
-}
-
-export async function loadPlantGranularity(plantId: string, granularity: string): Promise<PlantComparison> {
-  assertConfig()
-
-  const { plant, records, tariffs, projection, projectionIssue } = await fetchDashboardData(plantId, granularity)
-  const isDayGranularity = /^\d{4}-\d{2}-\d{2}$/.test(granularity)
-  const days = isDayGranularity
-    ? records as readonly DayRecord[]
-    : /^\d{4}$/.test(granularity)
-      ? (await fetchDashboardData(plantId)).days
-      : []
-
-  return toLoadedPlant({
-    plant,
-    months: isDayGranularity ? [] : records as readonly MonthRecord[],
-    days,
-    tariffs,
-    projection,
-    projectionIssue,
-  })
+  const url = new URL(apiUrl())
+  for (const plantId of plantIds) url.searchParams.append('compare', plantId)
+  const { comparison } = await dashboardRequest(url)
+  if (!Array.isArray(comparison)) throw new Error('Comparison snapshots were not returned')
+  return comparison.map(toLoadedPlant)
 }
 
 export function toLoadedPlant({
   plant,
-  months,
-  days,
-  tariffs,
+  months = [],
+  days = [],
+  tariffs = [],
   projection,
   projectionIssue,
-}: {
-  readonly plant: PlantRecord
-  readonly months: readonly MonthRecord[]
-  readonly days: readonly DayRecord[]
-  readonly tariffs: readonly TariffRecord[]
-  readonly projection?: ProductionProjectionRecord | null
-  readonly projectionIssue?: ProjectionIssue
-}): PlantComparison {
+}: PlantSnapshot): PlantComparison {
   const monthlyRates = latestUsdRateByMonth(days)
   const fallbackUsdRate = latestPositiveRate(days)
   const tariffByMonth = new Map(tariffs.map((tariff) => [tariff.date, tariff]))
@@ -232,16 +215,7 @@ function assertConfig() {
   if (!accessToken()) throw new Error('No token was provided in the URL hash')
 }
 
-async function fetchDashboardData(
-  plantIdOverride?: string,
-  granularity?: string,
-) {
-  const currentPlantId = plantIdOverride ?? plantId()
-  const url = new URL(apiUrl())
-  if (currentPlantId) url.searchParams.set('plant', currentPlantId)
-  if (granularity) url.searchParams.set('granularity', granularity)
-  else if (plantIdOverride) url.searchParams.set('gridHistory', '0')
-
+async function dashboardRequest(url: URL): Promise<ApiResponse> {
   const response = await fetch(url, {
     headers: {
       Authorization: `Bearer ${accessToken()}`,
@@ -259,22 +233,7 @@ async function fetchDashboardData(
     throw new Error(data.message ?? 'Dashboard API returned an error')
   }
 
-  if (!data.plant) {
-    throw new Error(currentPlantId ? `Plant "${currentPlantId}" was not returned` : 'Default plant was not returned')
-  }
-
-  return {
-    plant: data.plant,
-    days: data.days ?? [],
-    months: data.months ?? [],
-    records: data.records ?? [],
-    tariffs: data.tariffs ?? [],
-    reads: data.reads ?? {},
-    projection: data.projection ?? null,
-    projectionIssue: data.projectionIssue,
-    spendings: Array.isArray(data.spendings) ? data.spendings : [],
-    gridDays: Array.isArray(data.gridDays) ? data.gridDays : undefined,
-  }
+  return data
 }
 
 function toProductionProjection(projection?: ProductionProjectionRecord | null): ProductionProjection | null {
@@ -447,8 +406,8 @@ function toDashboardRow({
     importNight: snapshot.importNight,
     consumedDay: row.consumption_day,
     consumedNight: row.consumption_night,
-    lossesDay: row.losses_day ?? 0,
-    lossesNight: row.losses_night ?? 0,
+    lossesDay: row.losses_day ?? undefined,
+    lossesNight: row.losses_night ?? undefined,
     consumedTotal: consumedTotal(snapshot),
     importTotal: importTotal(snapshot),
     balance: balance(snapshot),

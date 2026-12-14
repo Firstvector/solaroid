@@ -5,6 +5,7 @@ import {
   capacityAdjustedProductionSurplus,
   capacityDeltaPct,
   commercialBalance,
+  comparisonMetricDelta,
   consumedPrice,
   consumedTotal,
   dateWeightedProjectionCapacity,
@@ -44,6 +45,25 @@ import {
   weightedImportPrice,
 } from './formulas'
 import type { EnergySnapshot, GreenTariffReport, MonthRow, MonthTariffScenario, PlantSpending, ProductionProjection, Tariff } from './types'
+
+describe('comparisonMetricDelta', () => {
+  it('uses the chosen plant as the percentage baseline', () => {
+    expect(comparisonMetricDelta(95.6, 67.2)?.percent).toBeCloseTo(42.26)
+    expect(comparisonMetricDelta(67.2, 95.6)?.percent).toBeCloseTo(-29.71)
+    expect(comparisonMetricDelta(-75, -100)).toEqual({ change: 25, percent: 25 })
+  })
+
+  it('keeps the absolute difference when a zero reference has no percentage', () => {
+    expect(comparisonMetricDelta(4, 0)).toEqual({ change: 4, percent: undefined })
+    expect(comparisonMetricDelta(0, 0)).toEqual({ change: 0, percent: 0 })
+  })
+
+  it('does not treat missing measurements as zero', () => {
+    expect(comparisonMetricDelta(undefined, 4)).toBeUndefined()
+    expect(comparisonMetricDelta(4, undefined)).toBeUndefined()
+    expect(comparisonMetricDelta(NaN, 4)).toBeUndefined()
+  })
+})
 
 const tariff: Tariff = {
   importDay: 4.32,

@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, Trophy, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { ChevronDown, Trophy } from 'lucide-react'
+import { InfoPopup } from './InfoPopup'
 import { dailyRecords, gridOutageRecords } from './domain/formulas'
 import type { DateBounds } from './domain/date-range'
 import type { Currency } from './domain/money'
@@ -86,43 +87,6 @@ export function RecordsModal({ rows, options, gridDays, gridBounds, lang, t, onC
     () => showOutages ? gridOutageRecords(gridDays, gridBounds, recordLimit) : undefined,
     [showOutages, gridDays, gridBounds, recordLimit],
   )
-  const rootRef = useRef<HTMLElement>(null)
-  const [returnFocus] = useState(() => typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-    ? document.activeElement : null)
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        closeRef.current()
-      }
-      if (event.key !== 'Tab') return
-      const controls = Array.from(rootRef.current?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]',
-      ) ?? [])
-      const start = controls[0]
-      const end = controls.at(-1)
-      if (start && event.shiftKey && (document.activeElement === start || !rootRef.current?.contains(document.activeElement))) {
-        event.preventDefault()
-        end?.focus()
-      } else if (end && !event.shiftKey && (document.activeElement === end || !rootRef.current?.contains(document.activeElement))) {
-        event.preventDefault()
-        start?.focus()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true })
-    }
-  }, [returnFocus])
-
-  useLayoutEffect(() => {
-    rootRef.current?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
-  }, [])
-
   const number = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
   const locale = lang === 'uk' ? 'uk-UA' : 'en-US'
   const moneyNumber = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -164,67 +128,54 @@ export function RecordsModal({ rows, options, gridDays, gridBounds, lang, t, onC
       : []
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <section ref={rootRef} className="info-modal modal-card records-modal" role="dialog" aria-modal="true"
-        aria-labelledby="records-title" aria-describedby="records-note" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="section-heading modal-heading">
-          <div>
-            <h2 id="records-title">{content.title}</h2>
-            {range ? <p className="records-range">{range}</p> : null}
-          </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label={t.close}>
-            <X size={18} aria-hidden="true" />
-          </button>
-        </div>
-        <div className="info-modal-body">
-          <div className="records-controls">
-            <label className="records-metric-field">
-              <span>{content.metric}</span>
-              <span className="records-select-wrap">
-                <select value={metric} aria-label={content.metric} onChange={(event) => setMetric(event.target.value as RecordsMetric)}>
-                  {records.metrics.map((record) => <option key={record.metric} value={record.metric}>{labels[record.metric]}</option>)}
-                  <option value="outages">{content.outages.metric}</option>
-                </select>
-                <ChevronDown size={16} aria-hidden="true" />
-              </span>
-            </label>
-            <label className="records-count-field">
-              <span>{mode.limit}</span>
-              <input type="number" inputMode="numeric" min="1" step="1" value={limit} aria-label={mode.limit}
-                aria-invalid={!validCount} aria-describedby={!validCount ? 'records-count-error' : undefined}
-                onChange={(event) => setLimit(event.target.value)} />
-            </label>
-          </div>
-          <div className="records-order" role="group" aria-label={content.title}>
-            {(['highest', 'lowest'] as const).map((value) => <button key={value} type="button"
-              className={direction === value ? 'active' : undefined} aria-pressed={direction === value}
-              onClick={() => setDirection(value)}>{mode[value]}</button>)}
-          </div>
-          {!validCount ? <p id="records-count-error" className="records-note" role="status">{content.invalidCount}</p> : null}
-          {recordedCount ? (
-            <>
-              <p className="records-count">{mode.recorded}: {recordedCount}</p>
-              {validCount ? (
-                <div className="chart-inspector records-inspector">
-                  <table className={`chart-inspector-table is-two-column records-table${showOutages ? ' records-outage-table' : ''}`}>
-                    <thead><tr><th scope="col">{mode.date}</th><th scope="col">{showOutages ? content.outages.duration : t.value}</th></tr></thead>
-                    <tbody>
-                      {values.map((value) => (
-                        <tr key={value.key}>
-                          <th scope="row"><time dateTime={value.dateTime}>{value.label}</time></th>
-                          <td><span className="records-value">{value.value}{value.unit ? <span className="records-unit"> {value.unit}</span> : null}</span></td>
-                        </tr>
-                      ))}
-                      {!values.length ? <tr><td colSpan={2}>—</td></tr> : null}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
-            </>
+    <InfoPopup title={content.title} describedBy="records-note" className="records-modal" closeLabel={t.close} onClose={onClose}
+      headingDetail={range ? <p className="records-range">{range}</p> : null}>
+      <div className="records-controls">
+        <label className="records-metric-field">
+          <span>{content.metric}</span>
+          <span className="records-select-wrap">
+            <select value={metric} aria-label={content.metric} onChange={(event) => setMetric(event.target.value as RecordsMetric)}>
+              {records.metrics.map((record) => <option key={record.metric} value={record.metric}>{labels[record.metric]}</option>)}
+              <option value="outages">{content.outages.metric}</option>
+            </select>
+            <ChevronDown size={16} aria-hidden="true" />
+          </span>
+        </label>
+        <label className="records-count-field">
+          <span>{mode.limit}</span>
+          <input type="number" inputMode="numeric" min="1" step="1" value={limit} aria-label={mode.limit}
+            aria-invalid={!validCount} aria-describedby={!validCount ? 'records-count-error' : undefined}
+            onChange={(event) => setLimit(event.target.value)} />
+        </label>
+      </div>
+      <div className="records-order" role="group" aria-label={content.title}>
+        {(['highest', 'lowest'] as const).map((value) => <button key={value} type="button"
+          className={direction === value ? 'active' : undefined} aria-pressed={direction === value}
+          onClick={() => setDirection(value)}>{mode[value]}</button>)}
+      </div>
+      {!validCount ? <p id="records-count-error" className="records-note" role="status">{content.invalidCount}</p> : null}
+      {recordedCount ? (
+        <>
+          <p className="records-count">{mode.recorded}: {recordedCount}</p>
+          {validCount ? (
+            <div className="chart-inspector records-inspector">
+              <table className={`chart-inspector-table is-two-column records-table${showOutages ? ' records-outage-table' : ''}`}>
+                <thead><tr><th scope="col">{mode.date}</th><th scope="col">{showOutages ? content.outages.duration : t.value}</th></tr></thead>
+                <tbody>
+                  {values.map((value) => (
+                    <tr key={value.key}>
+                      <th scope="row"><time dateTime={value.dateTime}>{value.label}</time></th>
+                      <td><span className="records-value">{value.value}{value.unit ? <span className="records-unit"> {value.unit}</span> : null}</span></td>
+                    </tr>
+                  ))}
+                  {!values.length ? <tr><td colSpan={2}>—</td></tr> : null}
+                </tbody>
+              </table>
+            </div>
           ) : null}
-          <p id="records-note" className="records-note">{recordedCount ? mode.note : mode.empty}</p>
-        </div>
-      </section>
-    </div>
+        </>
+      ) : null}
+      <p id="records-note" className="records-note">{recordedCount ? mode.note : mode.empty}</p>
+    </InfoPopup>
   )
 }

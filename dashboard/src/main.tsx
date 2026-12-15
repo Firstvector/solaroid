@@ -33,13 +33,15 @@ import { calculateForecast, type ForecastResult } from "./domain/forecast";
 import { plantSpendingTypeLabel, plantSpendingTypeTotals } from "./domain/spendings";
 import {
   MIN_COMPARISON_PLANTS,
+  comparisonPeriods,
   normalizeComparisonSelection,
   sameComparisonPlants,
   type PlantComparisonSelection,
 } from "./domain/plant-comparison";
-import { calendarPeriods, combinedBounds, latestDailyMonthRange, orderedBounds, resolveDailyRange, shiftDayKey, type DailyRangeKey, type DateBounds } from "./domain/date-range";
+import { calendarPeriods, combinedBounds, latestDailyMonthRange, monthKey, orderedBounds, resolveDailyRange, shiftDayKey, type DailyRangeKey, type DateBounds } from "./domain/date-range";
 import type { GreenTariffReconciliationValue, GreenTariffReport, MonthReceipt, MonthTariffScenario } from "./domain/types";
 import {
+  HOUR_MS,
   comparisonMetricDelta,
   dateWeightedProjectionCapacity,
   expectedProductionForMonth,
@@ -47,7 +49,7 @@ import {
   exportPayout as splitExportPayout,
   exportTotal,
   greenTariffReceiptReconciliation,
-  gridOutages,
+  gridOffHours,
   gridPeriodTotals,
   gridTimeShares,
   importCostBreakdown,
@@ -1733,10 +1735,6 @@ function formatMonthShortOnly(date: Date, lang: Lang) {
   });
 }
 
-function monthKey(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
-}
-
 function formatPeriodLabel(row: MonthRow, lang: Lang = DEFAULT_LANG) {
   return row.month.includes("-") ? formatDayLabel(row.date, lang) : row.month;
 }
@@ -2293,11 +2291,12 @@ function App({
   };
 
   const { plantComparisonMonthOptions, plantComparisonYearOptions } = useMemo(() => {
-    const available = [{ rows: dataState.rows, dailyRows: dataState.dailyRows }, ...comparisonSelection.plantIds
-      .map((plantId) => comparisonPlantCache.get(plantId))
-      .filter((plant): plant is PlantComparison => Boolean(plant))];
-    const months = new Set(available.flatMap((plant) => plant.dailyRows.map((row) => monthKey(row.date))));
-    const years = new Set(available.flatMap((plant) => plant.rows.map((row) => String(row.date.getFullYear()))));
+    const { months, years } = comparisonPeriods([
+      { rows: dataState.rows, dailyRows: dataState.dailyRows, gridDays: dataState.gridDays },
+      ...comparisonSelection.plantIds
+        .map((plantId) => comparisonPlantCache.get(plantId))
+        .filter((plant): plant is PlantComparison => Boolean(plant)),
+    ]);
     if (comparisonMonthChoice) months.add(comparisonMonthChoice);
     if (comparisonYearChoice) years.add(comparisonYearChoice);
     return {
@@ -2305,7 +2304,7 @@ function App({
         .map((key) => [key, formatMonthYear(new Date(`${key}-01T00:00:00`), lang)] as const),
       plantComparisonYearOptions: years.size ? [...years].sort().reverse() : [String(dataState.updatedAt.getFullYear())],
     };
-  }, [comparisonMonthChoice, comparisonYearChoice, comparisonPlantCache, comparisonSelection.plantIds, dataState.dailyRows, dataState.rows, dataState.updatedAt, lang]);
+  }, [comparisonMonthChoice, comparisonYearChoice, comparisonPlantCache, comparisonSelection.plantIds, dataState.dailyRows, dataState.gridDays, dataState.rows, dataState.updatedAt, lang]);
 
   const plantComparisonMonth = plantComparisonMonthOptions.some(([key]) => key === comparisonMonthChoice)
     ? comparisonMonthChoice : plantComparisonMonthOptions[0][0];
@@ -5808,7 +5807,7 @@ function PlantPeriodComparisonCharts({
   readonly lang: Lang;
   readonly onDeltaInfo: (title: string, body: React.ReactNode) => void;
 }) {
-  const periodPlants = entries.map(({ data, plantId }, index) => ({
+  const periodPlants: readonly ComparisonPeriodPlant[] = entries.map(({ data, plantId }, index) => ({
     ...data,
     plantId,
     color: comparisonColors[index],
@@ -5820,12 +5819,15 @@ function PlantPeriodComparisonCharts({
         ? data.rows.filter((row) => String(row.date.getFullYear()) === period)
         : data.dailyRows.filter((row) => monthKey(row.date) === period)
     ) : [],
+    offGridHours: gridOffHours(data?.gridDays ?? [], period, mode),
   }));
+  const fromRows = (value: (row: MonthRow) => number | undefined) => (plant: ComparisonPeriodPlant) =>
+    new Map(plant.rows.map((row) => [comparisonPeriodKey(row.date, mode), value(row)]));
 
   const items = [
     {
       title: t.production,
-      value: (row: MonthRow) => row.production,
+      readings: fromRows((row) => row.production),
       format: (value: number) => formatKwh(value, lang),
       unit: energyUnit(lang),
       higherIsBetter: true,
@@ -5833,35 +5835,35 @@ function PlantPeriodComparisonCharts({
     },
     {
       title: t.export,
-      value: (row: MonthRow) => exportTotal(row),
+      readings: fromRows((row) => exportTotal(row)),
       format: (value: number) => formatKwh(value, lang),
       unit: energyUnit(lang),
       higherIsBetter: true,
     },
     {
       title: t.import,
-      value: (row: MonthRow) => row.importTotal,
+      readings: fromRows((row) => row.importTotal),
       format: (value: number) => formatKwh(value, lang),
       unit: energyUnit(lang),
       higherIsBetter: false,
     },
     {
       title: t.consumed,
-      value: (row: MonthRow) => row.consumedTotal,
+      readings: fromRows((row) => row.consumedTotal),
       format: (value: number) => formatKwh(value, lang),
       unit: energyUnit(lang),
       higherIsBetter: false,
     },
     {
       title: t.losses,
-      value: (row: MonthRow) => row.lossesDay === undefined || row.lossesNight === undefined ? undefined : lossesTotal(row),
+      readings: fromRows((row) => row.lossesDay === undefined || row.lossesNight === undefined ? undefined : lossesTotal(row)),
       format: (value: number) => formatKwh(value, lang),
       unit: energyUnit(lang),
       higherIsBetter: false,
     },
     {
       title: t.balance,
-      value: (row: MonthRow) => row.balance,
+      readings: fromRows((row) => row.balance),
       format: (value: number) => formatKwh(value, lang),
       unit: energyUnit(lang),
       higherIsBetter: false,
@@ -5870,17 +5872,24 @@ function PlantPeriodComparisonCharts({
     },
     {
       title: t.roi,
-      value: (row: MonthRow) => rowRoiMoney(row, currency),
+      readings: fromRows((row) => rowRoiMoney(row, currency)),
       format: (value: number) => formatDisplayMoney(value, currency, lang),
       unit: currencyUnit(currency),
       higherIsBetter: true,
     },
     {
       title: t.netPayment,
-      value: (row: MonthRow) => moneyFromUah(row.electricityPayment, currency, row.usdRate),
+      readings: fromRows((row) => moneyFromUah(row.electricityPayment, currency, row.usdRate)),
       format: (value: number) => formatDisplayMoney(value, currency, lang),
       unit: currencyUnit(currency),
       higherIsBetter: true,
+    },
+    {
+      title: t.gridOutages,
+      readings: (plant: ComparisonPeriodPlant) => plant.offGridHours,
+      format: (value: number) => `${value < 0 ? "-" : ""}${formatGridDuration(Math.round(Math.abs(value) * HOUR_MS), lang, "minute")}`,
+      unit: lang === "uk" ? "год" : "h",
+      higherIsBetter: false,
     },
   ];
 
@@ -5890,14 +5899,14 @@ function PlantPeriodComparisonCharts({
     {periodPlants.some((plant) => plant.projectionIssue === "invalid-history")
       ? <div className="notice projection-warning">{t.invalidPvHistory}</div>
       : null}
-    {periodPlants.some((plant) => plant.rows.length) ? <section className="chart-grid plant-comparison-chart-grid">
+    {periodPlants.some((plant) => plant.rows.length || plant.offGridHours.size) ? <section className="chart-grid plant-comparison-chart-grid">
       {items.map((item) => (
         <PlantPeriodLineChart
           key={item.title}
           plants={periodPlants}
           referenceId={referenceId}
           mode={mode}
-          value={item.value}
+          readings={item.readings}
           format={item.format}
           unit={item.unit}
           higherIsBetter={item.higherIsBetter}
@@ -5920,13 +5929,37 @@ function PlantPeriodComparisonCharts({
   );
 }
 
+interface ComparisonPeriodPlant {
+  readonly plantId: string;
+  readonly color: string;
+  readonly readFailed: boolean;
+  readonly rows: readonly MonthRow[];
+  readonly offGridHours: ReadonlyMap<string, number>;
+  readonly launchDate?: Date;
+  readonly capacityKwp?: number;
+  readonly modules?: number;
+  readonly pvs: readonly PvField[];
+  readonly scopes: readonly string[];
+  readonly projection?: ProductionProjection | null;
+  readonly projectionIssue?: DataState["projectionIssue"];
+  readonly sheetUpdatedAt?: Date;
+}
+
+function comparisonPeriodKey(date: Date, mode: PlantComparisonMode) {
+  return mode === "monthly" ? monthKey(date) : dateKey(date);
+}
+
+function comparisonPeriodDate(key: string) {
+  return new Date(`${key.length === 7 ? `${key}-01` : key}T00:00:00`);
+}
+
 const comparisonColors = [colors.amber, colors.blue, colors.green, colors.rose, colors.indigo] as const;
 
 function PlantPeriodLineChart({
   plants,
   referenceId,
   mode,
-  value,
+  readings,
   format,
   unit,
   higherIsBetter,
@@ -5937,22 +5970,10 @@ function PlantPeriodLineChart({
   lang,
   onDeltaInfo,
 }: {
-  readonly plants: readonly {
-    readonly plantId: string;
-    readonly color: string;
-    readonly readFailed: boolean;
-    readonly rows: readonly MonthRow[];
-    readonly launchDate?: Date;
-    readonly capacityKwp?: number;
-    readonly modules?: number;
-    readonly pvs: readonly PvField[];
-    readonly scopes: readonly string[];
-    readonly projection?: ProductionProjection | null;
-    readonly projectionIssue?: DataState["projectionIssue"];
-  }[];
+  readonly plants: readonly ComparisonPeriodPlant[];
   readonly referenceId: string;
   readonly mode: PlantComparisonMode;
-  readonly value: (row: MonthRow) => number | undefined;
+  readonly readings: (plant: ComparisonPeriodPlant) => ReadonlyMap<string, number | undefined>;
   readonly format: (value: number) => string;
   readonly unit: string;
   readonly higherIsBetter: boolean;
@@ -5964,12 +5985,15 @@ function PlantPeriodLineChart({
   readonly onDeltaInfo: (title: string, body: React.ReactNode) => void;
 }) {
   const isMobile = useMediaQuery("(max-width: 820px)");
+  const readingsByPlant = useMemo(() => new Map(plants.map((plant) => [plant.plantId, readings(plant)])), [plants, readings]);
   const periodKeys = useMemo(() => {
-    const observed = plants.flatMap((plant) => plant.rows.map((row) => dateKey(row.date))).sort();
-    const keys = calendarPeriods([observed[0] ?? "", observed.at(-1) ?? ""], mode)
-      .map((key) => mode === "monthly" ? `${key}-01` : key);
+    const observed = plants.flatMap((plant) => [
+      ...plant.rows.map((row) => comparisonPeriodKey(row.date, mode)),
+      ...(readingsByPlant.get(plant.plantId)?.keys() ?? []),
+    ]).sort();
+    const keys = calendarPeriods([observed[0] ?? "", observed.at(-1) ?? ""], mode);
     return isMobile ? keys.reverse() : keys;
-  }, [isMobile, mode, plants]);
+  }, [isMobile, mode, plants, readingsByPlant]);
   const latestPeriod = [...periodKeys].sort().at(-1);
   const [chartScrollRef, chartViewportWidth] = useDesktopChartEndScroll(
     isMobile,
@@ -5985,7 +6009,7 @@ function PlantPeriodLineChart({
   const innerH = height - pad.top - pad.bottom;
   const band = dimensions.band;
   const plotStart = dimensions.plotStart;
-  const values = plants.flatMap((plant) => plant.rows.map(value))
+  const values = [...readingsByPlant.values()].flatMap((reading) => [...reading.values()])
     .filter((item): item is number => item !== undefined && Number.isFinite(item));
   const usesMwhAxis = unit === energyUnit(lang) && values.some(shouldDisplayMwh);
   const rawMin = Math.min(...values, 0);
@@ -6002,24 +6026,14 @@ function PlantPeriodLineChart({
     const ratio = (item - min) / (max - min || 1);
     return invertScale ? pad.top + ratio * innerH : pad.top + innerH - ratio * innerH;
   };
-  const rowByPlantAndDay = useMemo(
-    () =>
-      new Map(
-        plants.map((plant) => [
-          plant.plantId,
-          new Map(plant.rows.map((row) => [dateKey(row.date), row])),
-        ]),
-    ),
-    [plants],
-  );
   const tablePlants = useMemo(() => [...plants].sort((a, b) =>
     Number(b.plantId === referenceId) - Number(a.plantId === referenceId)), [plants, referenceId]);
   const inspectors = useMemo(
     () =>
       new Map(
         periodKeys.map((periodKey) => {
-          const date = new Date(`${periodKey}T00:00:00`);
-          const reference = rowByPlantAndDay.get(referenceId)?.get(periodKey);
+          const date = comparisonPeriodDate(periodKey);
+          const reference = readingsByPlant.get(referenceId)?.get(periodKey);
           return [
             periodKey,
             {
@@ -6027,10 +6041,9 @@ function PlantPeriodLineChart({
               hideHeader: true,
               columnWidths: ["40%", "60%"],
               items: tablePlants.map((plant) => {
-                const row = rowByPlantAndDay.get(plant.plantId)?.get(periodKey);
-                const actual = row ? value(row) : undefined;
+                const actual = readingsByPlant.get(plant.plantId)?.get(periodKey);
                 const isReference = plant.plantId === referenceId;
-                const delta = isReference ? undefined : comparisonMetricDelta(actual, reference ? value(reference) : undefined);
+                const delta = isReference ? undefined : comparisonMetricDelta(actual, reference);
                 return {
                   label: plant.plantId,
                   subLabel: isReference ? i18n[lang].comparisonReference : undefined,
@@ -6051,13 +6064,13 @@ function PlantPeriodLineChart({
           ];
         }),
       ),
-    [format, higherIsBetter, invertDeltaSign, lang, mode, periodKeys, referenceId, rowByPlantAndDay, tablePlants, value],
+    [format, higherIsBetter, invertDeltaSign, lang, mode, periodKeys, readingsByPlant, referenceId, tablePlants],
   );
   const { selection, selectedKey: selectedPeriod, target } = useChartInspector(inspectors, latestPeriod);
   const openProductionDetails = () => {
     if (!selection || !selectedPeriod) return;
-    const readings = tablePlants.map((plant) => {
-      const row = rowByPlantAndDay.get(plant.plantId)?.get(selectedPeriod);
+    const production = tablePlants.map((plant) => {
+      const row = plant.rows.find(({ date }) => comparisonPeriodKey(date, mode) === selectedPeriod);
       return {
         plantId: plant.plantId,
         color: plant.color,
@@ -6071,7 +6084,7 @@ function PlantPeriodLineChart({
       };
     });
     onDeltaInfo(`${metricTitle} · ${selection.month}`,
-      <ProductionCapacityInfo readings={readings} referenceId={referenceId} mode={mode} lang={lang} />);
+      <ProductionCapacityInfo readings={production} referenceId={referenceId} mode={mode} lang={lang} />);
   };
 
   return (
@@ -6109,8 +6122,7 @@ function PlantPeriodLineChart({
           {min < 0 && max > 0 ? <line className="plant-line-zero" x1={pad.left} x2={width - pad.right} y1={y(0)} y2={y(0)} /> : null}
           {plants.map((plant) => {
             const points = periodKeys.map((key, index) => {
-              const row = rowByPlantAndDay.get(plant.plantId)?.get(key);
-              const actual = row ? value(row) : undefined;
+              const actual = readingsByPlant.get(plant.plantId)?.get(key);
               return actual !== undefined && Number.isFinite(actual)
                 ? { key, x: plotStart + index * band + band / 2, y: y(actual) }
                 : undefined;
@@ -6139,7 +6151,7 @@ function PlantPeriodLineChart({
           })}
           {periodKeys.map((periodKey) => {
             const inspector = inspectors.get(periodKey);
-            const date = new Date(`${periodKey}T00:00:00`);
+            const date = comparisonPeriodDate(periodKey);
             const xPosition = x(periodKey);
             const targetX = plotStart + periodKeys.indexOf(periodKey) * band;
             return (
@@ -6169,7 +6181,7 @@ function PlantPeriodLineChart({
       </div>
       <ChartInspector
         selection={selection}
-        hint={i18n[lang].tapBarOrDot}
+        hint={periodKeys.length ? i18n[lang].tapBarOrDot : i18n[lang].comparisonNoData}
       />
     </article>
   );
@@ -7616,20 +7628,13 @@ function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
     [days, bounds, period, monthly]);
   const display = useMemo(() => isMobile ? [...periods].reverse() : periods, [isMobile, periods]);
   const latestKey = periods.at(-1)?.key;
-  const hourMs = 3_600_000;
   const { inspectors, totalSummary } = useMemo(() => {
     const asOf = Date.now();
     const label = (key: string) => monthly ? `${key.slice(5)}.${key.slice(0, 4)}` : formatDayLabel(new Date(`${key}T00:00:00`), lang);
     const inspector = (title: string, value: GridTotals | undefined, [from, to]: DateBounds): ChartInspectorSelection => {
       const shares = gridTimeShares(value, [from, to], period, asOf);
-      const infoLabel = `${t.gridOutages} · ${title}`;
-      const infoAction = value ? () => {
-        const length = monthly ? 7 : 10;
-        const outages = gridOutages(days).filter((item) => item.firstDate.slice(0, length) <= to && item.lastDate.slice(0, length) >= from);
-        onInfo(infoLabel, <GridOutageDetails outages={outages} days={days} asOf={asOf} lang={lang} />);
-      } : undefined;
       return {
-        month: title, columns: [t.value, t.gridTimeShare], infoLabel, infoAction,
+        month: title, columns: [t.value, t.gridTimeShare],
         items: [
           { label: t.gridOn, color: colors.green, value: formatGridDuration(value?.onMs, lang, "minute"), share: formatGridShare(shares?.on) },
           { label: t.gridOff, color: colors.rose, value: formatGridDuration(value?.offMs, lang, "minute"), share: formatGridShare(shares?.off) },
@@ -7638,7 +7643,14 @@ function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
       };
     };
     return {
-      inspectors: new Map(periods.map(({ key, totals }) => [key, inspector(label(key), totals, [key, key])])),
+      inspectors: new Map(periods.map(({ key, totals }) => {
+        const title = label(key);
+        const infoLabel = `${t.gridOutages} · ${title}`;
+        return [key, {
+          ...inspector(title, totals, [key, key]), infoLabel,
+          infoAction: totals ? () => onInfo(infoLabel, <GridOutageDetails days={days} period={key} asOf={asOf} lang={lang} />) : undefined,
+        }];
+      })),
       totalSummary: inspector(t.totals, total, bounds),
     };
   }, [bounds, days, lang, monthly, onInfo, period, periods, t, total]);
@@ -7650,7 +7662,7 @@ function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
   const innerH = height - pad.top - pad.bottom;
   const base = pad.top + innerH;
   const max = Math.max(4, Math.ceil(periods.reduce((peak, { totals }) => totals
-    ? Math.max(peak, (totals.onMs + totals.offMs) / hourMs) : peak, 0) / 4) * 4);
+    ? Math.max(peak, (totals.onMs + totals.offMs) / HOUR_MS) : peak, 0) / 4) * 4);
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((tick) => max * tick);
   const bar = STACKED_CHART_BAR_WIDTH;
   return (
@@ -7670,8 +7682,8 @@ function GridStatePanel({ days, bounds, period, onInfo, headerActions }: {
             <Grid width={width} height={height} pad={pad} max={max} />
             {display.map(({ key, totals }, index) => {
               const x = plotStart + band * index;
-              const on = (totals?.onMs ?? 0) / hourMs / max * innerH;
-              const off = (totals?.offMs ?? 0) / hourMs / max * innerH;
+              const on = (totals?.onMs ?? 0) / HOUR_MS / max * innerH;
+              const off = (totals?.offMs ?? 0) / HOUR_MS / max * innerH;
               const left = x + (band - bar) / 2;
               return (
                 <g key={key}>

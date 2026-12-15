@@ -18,7 +18,7 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
     const ids = [...new Set(z.array(z.string().min(1)).max(5).parse(compare))]
     if (!ids.every((id) => canReadPlant(token, id))) throw new ForbiddenError()
 
-    const results = await Promise.allSettled(ids.map((id) => client.getPlant(id, false, canReadLocation(token, id), false)))
+    const results = await Promise.allSettled(ids.map((id) => client.getPlant(id, false, canReadLocation(token, id), true)))
     const comparison = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
     if (!comparison.length && results[0].status === 'rejected') throw results[0].reason
     for (const result of results) {

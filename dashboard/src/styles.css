@@ -4626,81 +4626,171 @@ h2 {
 }
 
 .grid-outage-days {
-  display: grid;
-  gap: 12px;
-}
-
-.grid-outage-day + .grid-outage-day {
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  overflow-anchor: none;
 }
 
 .grid-outage-day h3 {
-  margin: 0 0 4px;
+  margin: 0;
+  font: inherit;
+}
+
+.grid-outage-toggle {
+  display: block;
+  width: 100%;
+  padding: 9px 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  text-align: start;
+}
+
+.grid-outage-day.is-open .grid-outage-toggle {
+  padding-bottom: 4px;
+}
+
+.grid-outage-toggle:focus-visible,
+.grid-outage-event:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.grid-outage-heading {
+  display: flex;
+  align-items: baseline;
   color: var(--text);
-  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.grid-outage-date {
+  flex: 1;
+}
+
+.grid-outage-day.is-open .grid-outage-date {
   font-weight: 600;
 }
 
-.grid-outage-summary {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-top: 6px;
-  background: var(--panel-soft);
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-xs);
-  line-height: 1.25;
+.grid-outage-date svg {
+  margin-inline-start: 4px;
+  color: var(--muted);
+  vertical-align: -1px;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.grid-outage-day.is-open .grid-outage-date svg {
+  transform: rotate(90deg);
+}
+
+.grid-outage-share {
+  min-width: 3.2em;
+  color: var(--muted);
+  text-align: right;
+}
+
+.grid-outage-bar {
+  position: relative;
+  display: block;
+  height: 18px;
+  margin: 7px 0 4px;
+}
+
+.grid-outage-bar i {
+  position: absolute;
+  inset-block: 0;
+  min-width: 2px;
+  background: var(--rose);
+  border-radius: 4px;
+  transition: opacity 140ms ease;
+}
+
+.grid-outage-bar i.is-on {
+  background: var(--control);
+}
+
+.grid-outage-bar i.is-dimmed {
+  opacity: 0.25;
+}
+
+.grid-outage-scale {
+  position: relative;
+  height: 26px;
+  margin-bottom: 6px;
+  font-size: var(--fs-2xs);
   font-variant-numeric: tabular-nums;
-  text-align: center;
+  line-height: 1.2;
 }
 
-.grid-outage-summary > span {
-  padding: 7px 9px;
+.grid-outage-scale i {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 4px;
+  background: var(--border);
 }
 
-.grid-outage-summary > span + span {
-  border-inline-start: 1px solid color-mix(in srgb, var(--border), transparent 28%);
+.grid-outage-scale i.is-major {
+  height: 7px;
+  background: var(--muted);
 }
 
-.grid-outage-share-on {
-  color: var(--green);
+.grid-outage-scale i:last-of-type {
+  translate: -1px;
 }
 
-.grid-outage-share-off {
-  color: var(--rose);
+.grid-outage-scale span {
+  position: absolute;
+  top: 10px;
+  translate: -50%;
+}
+
+.grid-outage-scale span:first-of-type {
+  translate: none;
+}
+
+.grid-outage-scale span:last-of-type {
+  translate: -100%;
 }
 
 .grid-outage-events {
-  display: grid;
-  gap: 4px;
-  margin: 0;
+  margin: 0 0 8px;
   padding: 0;
   list-style: none;
-  color: var(--text);
-  font-size: var(--fs-sm);
-  font-variant-numeric: tabular-nums;
 }
 
-.grid-outage-events li {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(40%);
+.grid-outage-event {
+  display: flex;
   align-items: baseline;
-  column-gap: 12px;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 5px 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  transition: opacity 140ms ease;
+}
+
+.grid-outage-event.is-dimmed {
+  opacity: 0.45;
+}
+
+.grid-outage-range {
+  color: var(--text);
+}
+
+.grid-outage-note {
+  margin-inline-start: 6px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
 }
 
 .grid-outage-duration {
-  text-align: right;
-  overflow-wrap: anywhere;
-}
-
-.grid-outage-status,
-.grid-outage-note {
-  color: var(--muted);
-}
-
-.grid-outage-note {
-  grid-column: 1 / -1;
-  font-size: var(--fs-xs);
+  flex: none;
 }
 
 .info-modal-body p.grid-outage-footnote {

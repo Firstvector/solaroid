@@ -66,7 +66,7 @@ describe('Supabase data mapping', () => {
       expect(new Headers(init.headers).get('Authorization')).toBe('Bearer fixture')
       const ids = url.searchParams.getAll('compare')
       return Response.json(ids.length ? {
-        ok: true, comparison: ids.map((id) => ({ plant: { ...plant, id }, months: [month('2026-01-01')] })),
+        ok: true, comparison: ids.map((id) => ({ plant: { ...plant, id }, months: [month('2026-01-01')], gridDays })),
       } : { ok: true, plant, gridDays })
     })
     configureDashboardAccess({ apiUrl: 'https://example.test/ingest', plantId: 'bondas', token: 'fixture', tokenKind: 'auth' })
@@ -75,6 +75,7 @@ describe('Supabase data mapping', () => {
       expect((await loadDashboardData()).gridDays).toEqual(gridDays)
       const plants = await loadPlantComparisons(['bondas', 'levched'])
       expect(plants.map((entry) => [entry.plantId, entry.rows.length])).toEqual([['bondas', 1], ['levched', 1]])
+      expect(plants.map((entry) => entry.gridDays)).toEqual([gridDays, gridDays])
       expect(await loadPlantComparisons([])).toEqual([])
       expect(requests.mock.calls.map(([url]) => [...url.searchParams])).toEqual([
         [['plant', 'bondas']],

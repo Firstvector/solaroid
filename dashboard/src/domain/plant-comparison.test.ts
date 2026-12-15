@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeComparisonSelection, sameComparisonPlants, toggleComparisonPlant } from './plant-comparison'
+import type { MonthRow } from './types'
+import { comparisonPeriods, normalizeComparisonSelection, sameComparisonPlants, toggleComparisonPlant } from './plant-comparison'
 
 const available = ['alpha', 'beta', 'gamma', 'delta', 'echo', 'foxtrot']
 
@@ -40,5 +41,19 @@ describe('plant comparison selection', () => {
     expect(sameComparisonPlants(['alpha', 'beta'], ['alpha', 'beta'])).toBe(true)
     expect(sameComparisonPlants(['alpha', 'beta'], ['beta', 'alpha'])).toBe(false)
     expect(sameComparisonPlants(['alpha', 'beta'], ['alpha'])).toBe(false)
+  })
+})
+
+describe('plant comparison periods', () => {
+  it('offers months and years that only have grid history from any plant', () => {
+    const row = (date: string) => ({ date: new Date(`${date}T00:00:00`) } as MonthRow)
+    const grid = (date: string) => ({ date, spans: [], observedUntil: `${date}T12:00:00Z` })
+    const { months, years } = comparisonPeriods([
+      { rows: [row('2026-11-01')], dailyRows: [row('2026-11-30')], gridDays: [grid('2026-11-30'), grid('2026-12-01')] },
+      { rows: [], dailyRows: [], gridDays: [grid('2027-01-01')] },
+      { rows: [], dailyRows: [] },
+    ])
+    expect([...months]).toEqual(['2026-11', '2026-12', '2027-01'])
+    expect([...years]).toEqual(['2026', '2027'])
   })
 })

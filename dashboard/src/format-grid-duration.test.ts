@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatGridDuration } from './format-grid-duration'
+import { formatGridDuration, formatGridShare } from './format-grid-duration'
 
 const plain = (duration: string) => duration.replaceAll('\u00a0', ' ')
 
@@ -24,5 +24,16 @@ describe('formatGridDuration', () => {
   it('distinguishes zero measured time from missing data', () => {
     expect(plain(formatGridDuration(0, 'en', 'minute'))).toBe('0 m')
     expect(formatGridDuration(undefined, 'en', 'minute')).toBe('—')
+  })
+})
+
+describe('formatGridShare', () => {
+  it('keeps two decimals by default and rounds to whole percents on request', () => {
+    expect(formatGridShare(57.268)).toBe('57.27%')
+    expect(formatGridShare(0.004)).toBe('<0.01%')
+    expect(formatGridShare(57.268, 0)).toBe('57%')
+    expect(formatGridShare(0.4, 0)).toBe('<1%')
+    expect(formatGridShare(0, 0)).toBe('0%')
+    expect(formatGridShare(undefined, 0)).toBe('—')
   })
 })

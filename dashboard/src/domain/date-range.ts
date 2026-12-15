@@ -30,6 +30,10 @@ export function resolveDailyRange(
   return [orderedBounds(bounds[0], shiftDayKey(bounds[1], 1 - parseInt(range, 10)))[1], bounds[1]]
 }
 
+export function monthKey(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+}
+
 export function calendarPeriods([from, to]: DateBounds, period: 'monthly' | 'daily') {
   if (!from || !to) return []
   const monthly = period === 'monthly'
@@ -51,6 +55,10 @@ function kyivMidnight(date: Date) {
   const day = date.toISOString().slice(0, 10)
   const offset = kyivOffset.formatToParts(date).find((part) => part.type === 'timeZoneName')?.value.slice(3)
   return Date.parse(`${day}T00:00:00${offset || 'Z'}`)
+}
+
+export function kyivDayBounds(day: string): readonly [from: number, until: number] {
+  return [kyivMidnight(new Date(`${day}T00:00:00Z`)), kyivMidnight(new Date(`${shiftDayKey(day, 1)}T00:00:00Z`))]
 }
 
 export function elapsedKyivPeriodMs([from, to]: DateBounds, period: 'monthly' | 'daily', asOf: number) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { calendarPeriods, combinedBounds, elapsedKyivPeriodMs, latestDailyMonthRange, resolveDailyRange } from './date-range'
-import { gridOutageRecords, gridOutages, gridPeriodTotals, gridTimeShares } from './formulas'
+import { calendarPeriods, combinedBounds, elapsedKyivPeriodMs, kyivDayBounds, latestDailyMonthRange, resolveDailyRange } from './date-range'
+import { gridOffHours, gridOutageDays, gridOutageRecords, gridOutages, gridPeriodTotals, gridTimeShares } from './formulas'
 import type { GridHistoryDay, GridHistorySpan } from './types'
 
 function span(state: GridHistorySpan['state'], from: string, until: string, starts = false): GridHistorySpan {
@@ -13,6 +13,84 @@ function day(date: string, ...spans: GridHistorySpan[]): GridHistoryDay {
 
 const hour = 3_600_000
 const minute = 60_000
+
+describe('Off-grid hours for plant comparison', () => {
+  const days = [
+    day('2025-12-31', span('off', '2025-12-31T20:00:00Z', '2025-12-31T22:00:00Z')),
+    day('2026-11-30', span('on', '2026-11-30T10:00:00Z', '2026-11-30T12:00:00Z')),
+    day('2026-12-01', span('off', '2026-12-01T10:00:00Z', '2026-12-01T11:30:00Z'), span('on', '2026-12-01T11:30:00Z', '2026-12-01T12:00:00Z')),
+    day('2026-12-02', span('unavailable', '2026-12-02T10:00:00Z', '2026-12-02T12:00:00Z')),
+    day('2026-12-04', span('off', '2026-12-04T10:00:00Z', '2026-12-04T13:00:00Z')),
+  ]
+
+  it('keeps a period without outages at zero and leaves untracked periods out', () => {
+    expect([...gridOffHours(days, '2026-12', 'daily')]).toEqual([['2026-12-01', 1.5], ['2026-12-04', 3]])
+    expect([...gridOffHours(days, '2026', 'monthly')]).toEqual([['2026-11', 0], ['2026-12', 4.5]])
+    expect(gridOffHours(days, '2026-10', 'daily').size).toBe(0)
+    expect(gridOffHours([], '2026', 'monthly').size).toBe(0)
+  })
+})
+
+describe('Grid outage days', () => {
+  it('cuts an outage at Kyiv midnight and keeps each part in its own period', () => {
+    const days = [
+      day('2026-11-30',
+        span('on', '2026-11-30T20:30:00Z', '2026-11-30T21:20:00Z'),
+        span('off', '2026-11-30T21:20:00Z', '2026-11-30T22:00:00Z', true)),
+      day('2026-12-01',
+        span('off', '2026-11-30T22:00:00Z', '2026-11-30T22:50:00Z'),
+        span('on', '2026-11-30T22:50:00Z', '2026-12-01T22:00:00Z')),
+    ]
+    const midnight = Date.parse('2026-11-30T22:00:00Z')
+
+    expect(gridOutageDays(days, '2026-11')).toMatchObject([{ date: '2026-11-30', until: midnight, outages: [
+      { until: midnight, observedMs: 40 * minute, confirmedStart: true, end: 'confirmed', partial: false },
+    ] }])
+    expect(gridOutageDays(days, '2026-12-01')).toMatchObject([{
+      date: '2026-12-01', from: midnight, on: [{ from: midnight + 50 * minute }], outages: [
+        { from: midnight, observedMs: 50 * minute, confirmedStart: true, end: 'confirmed', partial: false },
+      ],
+    }])
+  })
+
+  it('reports an unknown boundary only on the day it belongs to', () => {
+    const days = [
+      day('2026-12-12', span('off', '2026-12-12T20:00:00Z', '2026-12-12T22:00:00Z')),
+      day('2026-12-13',
+        span('off', '2026-12-12T22:00:00Z', '2026-12-13T01:00:00Z'),
+        span('unavailable', '2026-12-13T01:00:00Z', '2026-12-13T02:00:00Z'),
+        span('on', '2026-12-13T02:00:00Z', '2026-12-13T03:00:00Z')),
+    ]
+    expect(gridOutageDays(days, '2026-12').map(({ outages }) => outages)).toMatchObject([
+      [{ confirmedStart: false, end: 'confirmed', partial: true }],
+      [{ confirmedStart: true, end: 'unknown', partial: true }],
+    ])
+  })
+
+  it('leaves a short gap out of the spans and the duration, and skips days without outages', () => {
+    const days = [
+      day('2026-12-12', span('on', '2026-12-11T22:00:00Z', '2026-12-12T22:00:00Z')),
+      day('2026-12-13',
+        span('on', '2026-12-12T22:00:00Z', '2026-12-13T10:00:00Z'),
+        span('off', '2026-12-13T10:00:00Z', '2026-12-13T11:00:00Z', true),
+        span('unavailable', '2026-12-13T11:00:00Z', '2026-12-13T11:05:00Z'),
+        span('off', '2026-12-13T11:05:00Z', '2026-12-13T12:00:00Z'),
+        span('on', '2026-12-13T12:00:00Z', '2026-12-13T13:00:00Z')),
+    ]
+    const result = gridOutageDays(days, '2026-12')
+    expect(result.map(({ date }) => date)).toEqual(['2026-12-13'])
+    expect(result[0].outages).toMatchObject([{ observedMs: 115 * minute, partial: true }])
+    expect(result[0].outages[0].spans).toHaveLength(2)
+  })
+
+  it('measures the Kyiv day across clock changes', () => {
+    const hours = (date: string) => {
+      const [from, until] = kyivDayBounds(date)
+      return (until - from) / hour
+    }
+    expect(['2026-03-29', '2026-10-25', '2026-12-13'].map(hours)).toEqual([23, 25, 24])
+  })
+})
 
 describe('Grid history', () => {
   it('allocates a cross-month outage to both days without recounting its start', () => {

@@ -17,7 +17,7 @@ const render = (lang: 'en' | 'uk') => renderToStaticMarkup(createElement(Without
   formatEnergy: (value) => value.toFixed(2), formatMoney: (value) => `₴${value.toFixed(2)}`,
 }))
 const linkedCopies = (markup: string, label: string) =>
-  [...markup.matchAll(/<button[^>]*aria-label="([^"]+)"[^>]*>(.*?)<\/button>/g)]
+  [...markup.matchAll(/<button[^>]*aria-description="([^"]+)"[^>]*>(.*?)<\/button>/g)]
     .filter((match) => match[1] === `${label}. Highlight related values`)
     .map((match) => match[2].replace(/<[^>]+>/g, '').replace(/ (kWh|кВт·г)$/, ''))
 

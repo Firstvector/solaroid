@@ -109,7 +109,7 @@ function LinkedCalculationValue({ linkKey, label, children }: LinkedCalculationV
     <button
       type="button"
       className={`linked-calculation-value${isActive ? ' is-active' : ''}`}
-      aria-label={`${label}. ${context.highlightLabel}`}
+      aria-description={`${label}. ${context.highlightLabel}`}
       aria-pressed={isLocked}
       onPointerEnter={(event) => {
         if (event.pointerType === 'mouse') context.hover(linkKey)

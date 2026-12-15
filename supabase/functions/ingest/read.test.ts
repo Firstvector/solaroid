@@ -11,15 +11,15 @@ const token: Solaroid.Supabase.Access.Token = {
   reads: { levched: [] },
 }
 
-Deno.test('read includes private data for the token plant regardless of query', async () => {
-  const includePrivateData: boolean[] = []
+Deno.test('read includes documents for the token plant regardless of query', async () => {
+  const includeDocuments: boolean[] = []
   const includeLocation: boolean[] = []
-  const client = plantClient(includePrivateData, includeLocation)
+  const client = plantClient(includeDocuments, includeLocation)
 
   const data = await read(new Request('https://example.test/ingest?files=false'), token, client)
 
-  if (includePrivateData.length !== 1 || includePrivateData[0] !== true) {
-    throw new Error('token plant private data should be included')
+  if (includeDocuments.length !== 1 || includeDocuments[0] !== true) {
+    throw new Error('token plant documents should be included')
   }
   if (includeLocation.length !== 1 || includeLocation[0] !== false) {
     throw new Error('auth plant location should require loc scope')
@@ -30,29 +30,27 @@ Deno.test('read includes private data for the token plant regardless of query', 
   }
 })
 
-Deno.test('read excludes private data for a comparison plant regardless of query', async () => {
-  const includePrivateData: boolean[] = []
+Deno.test('read exposes spendings but excludes documents for an assigned plant regardless of query', async () => {
+  const includeDocuments: boolean[] = []
   const includeLocation: boolean[] = []
-  const client = plantClient(includePrivateData, includeLocation)
+  const client = plantClient(includeDocuments, includeLocation)
 
   const data = await read(new Request('https://example.test/ingest?plant=levched&files=true'), token, client)
 
-  if (includePrivateData.length !== 1 || includePrivateData[0] !== false) {
-    throw new Error('comparison plant private data should be excluded')
+  if (includeDocuments.length !== 1 || includeDocuments[0] !== false) {
+    throw new Error('assigned plant documents should be excluded')
   }
   if (includeLocation.length !== 1 || includeLocation[0] !== false) {
-    throw new Error('comparison plant location should be excluded without loc scope')
+    throw new Error('assigned plant location should be excluded without loc scope')
   }
 
-  if ('spendings' in data) {
-    throw new Error('comparison plant spendings should be omitted')
-  }
+  deepStrictEqual('spendings' in data && data.spendings, spendings)
 })
 
 Deno.test('read includes comparison location with loc scope', async () => {
-  const includePrivateData: boolean[] = []
+  const includeDocuments: boolean[] = []
   const includeLocation: boolean[] = []
-  const client = plantClient(includePrivateData, includeLocation)
+  const client = plantClient(includeDocuments, includeLocation)
   const locToken: Solaroid.Supabase.Access.Token = {
     ...token,
     reads: { levched: ['loc'] },
@@ -60,8 +58,8 @@ Deno.test('read includes comparison location with loc scope', async () => {
 
   await read(new Request('https://example.test/ingest?plant=levched&comparison=1'), locToken, client)
 
-  if (includePrivateData.length !== 1 || includePrivateData[0] !== false) {
-    throw new Error('loc scope should not expose private plant data')
+  if (includeDocuments.length !== 1 || includeDocuments[0] !== false) {
+    throw new Error('loc scope should not expose plant documents')
   }
   if (includeLocation.length !== 1 || includeLocation[0] !== true) {
     throw new Error('loc scope should expose comparison location')
@@ -69,9 +67,9 @@ Deno.test('read includes comparison location with loc scope', async () => {
 })
 
 Deno.test('raw ingest token keeps full location access to its own plant', async () => {
-  const includePrivateData: boolean[] = []
+  const includeDocuments: boolean[] = []
   const includeLocation: boolean[] = []
-  const client = plantClient(includePrivateData, includeLocation)
+  const client = plantClient(includeDocuments, includeLocation)
   const ingestToken: Solaroid.Supabase.Access.Token = {
     ...token,
     kind: 'ingest',
@@ -86,25 +84,25 @@ Deno.test('raw ingest token keeps full location access to its own plant', async 
 
   await read(new Request('https://example.test/ingest?comparison=1'), ingestToken, client)
   deepStrictEqual(includeLocation, [true, true])
-  deepStrictEqual(includePrivateData, [true, false])
+  deepStrictEqual(includeDocuments, [true, false])
 })
 
 Deno.test('comparison batch checks each plant and its location scope before reading lean snapshots', async () => {
-  const privateReads: boolean[] = []
+  const documentReads: boolean[] = []
   const locationReads: boolean[] = []
   const gridReads: boolean[] = []
-  const client = plantClient(privateReads, locationReads, gridReads)
+  const client = plantClient(documentReads, locationReads, gridReads)
   const scopedToken: Solaroid.Supabase.Access.Token = { ...token, reads: { levched: ['loc'] } }
   const request = (query: string) => new Request(`https://example.test/ingest?${query}`)
 
   await rejects(read(request('compare=bondas&compare=unassigned'), scopedToken, client), ForbiddenError)
   await rejects(read(request('compare='), scopedToken, client), ZodError)
   await rejects(read(request(Array(6).fill('compare=bondas').join('&')), scopedToken, client), ZodError)
-  deepStrictEqual(privateReads, [])
+  deepStrictEqual(documentReads, [])
 
   const result = await read(request('compare=levched&compare=bondas&compare=levched&gridHistory=1&files=true'), scopedToken, client)
   deepStrictEqual('comparison' in result && result.comparison?.map(({ plant }) => plant.id), ['levched', 'bondas'])
-  deepStrictEqual(privateReads, [false, false])
+  deepStrictEqual(documentReads, [false, false])
   deepStrictEqual(locationReads, [true, false])
   deepStrictEqual(gridReads, [false, false])
 })
@@ -112,7 +110,7 @@ Deno.test('comparison batch checks each plant and its location scope before read
 Deno.test('comparison batch keeps successful plants when one read fails', async () => {
   const failure = new Error('fixture plant read failed')
   const client = {
-    getPlant: (id: string) => id === 'levched' ? Promise.reject(failure) : Promise.resolve(plantData(id, false)),
+    getPlant: (id: string) => id === 'levched' ? Promise.reject(failure) : Promise.resolve(plantData(id)),
   } as unknown as SupabaseClient
   const result = await read(new Request('https://example.test/ingest?compare=levched&compare=bondas'), token, client)
   deepStrictEqual('comparison' in result && result.comparison?.map(({ plant }) => plant.id), ['bondas'])
@@ -163,10 +161,10 @@ Deno.test('read lists assigned plant ids for portal auth', async () => {
   }
 })
 
-Deno.test('full assigned-plant reads include grid history independently of private data', async () => {
+Deno.test('full assigned-plant reads include grid history independently of documents', async () => {
   const originalFetch = globalThis.fetch
   const gridReads: unknown[] = []
-  const privateReads: string[] = []
+  const documentReads: string[] = []
   const gridDays = [{ date: '2026-12-13', spans: [], observedUntil: '2026-12-13T16:00:00Z' }]
   let failGridRead = false
   globalThis.fetch = (input, init) => {
@@ -176,7 +174,7 @@ Deno.test('full assigned-plant reads include grid history independently of priva
       gridReads.push(JSON.parse(String(init?.body)))
       return Promise.resolve(failGridRead ? Response.json({ code: 'fixture', message: 'Missing RPC' }, { status: 404 }) : Response.json(gridDays))
     }
-    if (table === 'plant_spendings' || table === 'month_docs') privateReads.push(table)
+    if (table === 'month_docs') documentReads.push(table)
     return Promise.resolve(Response.json(table === 'plants'
       ? { id: url.searchParams.get('id')?.slice(3), launch_date: '2026-01-01' }
       : table === 'months' ? [{ date: '2026-12-01' }] : []))
@@ -191,9 +189,9 @@ Deno.test('full assigned-plant reads include grid history independently of priva
 
     const assigned = await read(request('?plant=levched'), token, client)
     deepStrictEqual('gridDays' in assigned && assigned.gridDays, gridDays)
-    deepStrictEqual('spendings' in assigned, false)
+    deepStrictEqual('spendings' in assigned, true)
     deepStrictEqual('months' in assigned && assigned.months, [{ date: '2026-12-01' }])
-    deepStrictEqual(privateReads, ['plant_spendings', 'month_docs'])
+    deepStrictEqual(documentReads, ['month_docs'])
 
     for (const params of ['?plant=levched&gridHistory=0', '?granularity=2026-12-13']) {
       deepStrictEqual('gridDays' in await read(request(params), token, client), false)
@@ -201,7 +199,7 @@ Deno.test('full assigned-plant reads include grid history independently of priva
     for (const plantId of ['bondas', 'levched']) {
       const comparison = await read(request(`?plant=${plantId}&comparison=1&files=true&gridHistory=1`), token, client)
       deepStrictEqual('gridDays' in comparison, false)
-      deepStrictEqual('spendings' in comparison, false)
+      deepStrictEqual('spendings' in comparison, true)
       deepStrictEqual('months' in comparison && comparison.months, [{ date: '2026-12-01' }])
       deepStrictEqual('days' in comparison && comparison.days, [])
     }
@@ -209,11 +207,11 @@ Deno.test('full assigned-plant reads include grid history independently of priva
     deepStrictEqual('comparison' in batch && batch.comparison?.map((snapshot) => ({
       id: snapshot.plant.id, months: snapshot.months, spendings: 'spendings' in snapshot, grid: 'gridDays' in snapshot,
     })), [
-      { id: 'bondas', months: [{ date: '2026-12-01' }], spendings: false, grid: false },
-      { id: 'levched', months: [{ date: '2026-12-01' }], spendings: false, grid: false },
+      { id: 'bondas', months: [{ date: '2026-12-01' }], spendings: true, grid: false },
+      { id: 'levched', months: [{ date: '2026-12-01' }], spendings: true, grid: false },
     ])
     await rejects(read(request('?plant=unassigned&comparison=1'), token, client), ForbiddenError)
-    deepStrictEqual(privateReads, ['plant_spendings', 'month_docs'])
+    deepStrictEqual(documentReads, ['month_docs'])
     deepStrictEqual(gridReads, [{ p_plant_id: 'bondas' }, { p_plant_id: 'levched' }])
 
     failGridRead = true
@@ -255,23 +253,22 @@ const spendings: readonly Solaroid.Supabase.Plant.Spending.Record[] = [
   },
 ]
 
-function plantClient(includePrivateData: boolean[], includeLocation: boolean[], includeGridHistory?: boolean[]) {
+function plantClient(includeDocuments: boolean[], includeLocation: boolean[], includeGridHistory?: boolean[]) {
   return {
     getPlant: (plantId: string, include = true, location = include, grid = true) => {
-      includePrivateData.push(include)
+      includeDocuments.push(include)
       includeLocation.push(location)
       includeGridHistory?.push(grid)
-      return Promise.resolve(plantData(plantId, include))
+      return Promise.resolve(plantData(plantId))
     },
-    getPlantDataForGranularity: (plantId: string, _granularity: string, include = false, location = include) => {
-      includePrivateData.push(include)
+    getPlantDataForGranularity: (plantId: string, _granularity: string, location = false) => {
       includeLocation.push(location)
-      return Promise.resolve(plantData(plantId, include))
+      return Promise.resolve(plantData(plantId))
     },
   } as unknown as SupabaseClient
 }
 
-function plantData(id: string, includePrivateData: boolean) {
+function plantData(id: string) {
   return {
     plant: {
       id,
@@ -284,6 +281,6 @@ function plantData(id: string, includePrivateData: boolean) {
     months: [],
     tariffs: [],
     projection: null,
-    ...(includePrivateData ? { spendings } : {}),
+    spendings,
   }
 }

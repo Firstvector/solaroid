@@ -81,8 +81,8 @@ Important auth model:
 - Supabase Auth users can never write ingestion data.
 - Dashboard users can list and open green-tariff documents only for the token's primary `plant_id`, but cannot upload or replace them.
 - Extra comparison/read access never grants document listing or signed-URL access.
-- Plant spending records are returned only for the token's primary plant and are omitted from comparison-plant responses.
-- Own-plant projection periods retain spending IDs. Comparison responses omit spending IDs and raw PV operations. Current PV fields are derived from the event timeline; coordinates are included only with `loc` access.
+- Plant spending records are returned for every plant the token can read, including in comparison responses.
+- Projection periods include spending IDs. Responses omit raw PV operations. Current PV fields are derived from the event timeline; coordinates are included only with `loc` access.
 - Raw access tokens are still used for Home Assistant ingestion.
 - Each raw access token belongs to one plant and has full access to that own plant; own-plant access is not scope-limited.
 - Extra readable plants are attached through `access_token_read_scopes` and are scope-limited.
@@ -189,7 +189,7 @@ GET /functions/v1/ingest?plant=bondas&granularity=2026-06
 GET /functions/v1/ingest?plant=bondas&granularity=2026
 ```
 
-Repeated `compare` parameters request one to five plant snapshots in a single GET. The Edge Function checks access to every requested plant before reading any snapshots. The `comparison` array contains successful daily and monthly snapshots with tariffs and PVGIS; individual read failures leave only those plants out. Both batch reads and single-plant `comparison=1` reads omit documents, spendings, and outages, even for the token's primary plant. Location still requires the same `loc` access. Deploy the Edge Function before the updated dashboard; no migration is required.
+Repeated `compare` parameters request one to five plant snapshots in a single GET. The Edge Function checks access to every requested plant before reading any snapshots. The `comparison` array contains successful daily and monthly snapshots with tariffs and PVGIS; individual read failures leave only those plants out. Both batch reads and single-plant `comparison=1` reads omit documents and outages, even for the token's primary plant. Location still requires the same `loc` access. Deploy the Edge Function before the updated dashboard; no migration is required.
 
 ### Monthly tariff What-if
 
@@ -620,7 +620,7 @@ For a 9 → 19 → 32-module history, commissioning adds 9 modules; later improv
 
 Daily expectation uses the active configuration on that date. A month covered by one configuration uses its full PVGIS month. Launch and transition months are prorated by active calendar days. Historical expected lines and performance use those stage-correct values. Current-month and long-term forecasts use the weighted all-history performance factor; future months use the latest configuration. Actual telemetry, payment, savings, taxes, and historical monthly ROI are never recalculated.
 
-The investment breakdown shows financial spending only; PV capacity transitions are intentionally omitted. Linked and unlinked PV events still affect projections. The Production chart shows the selected period's capacity in its title rather than as an inspector row. Transition months show both capacities; a full outage shows `0.00 kWp`. Plant comparison receives sanitized projection periods, sums stage-correct expectation, and uses date-weighted capacity across changes.
+The investment breakdown shows financial spending only; PV capacity transitions are intentionally omitted. Linked and unlinked PV events still affect projections. The Production chart shows the selected period's capacity in its title rather than as an inspector row. Transition months show both capacities; a full outage shows `0.00 kWp`. Plant comparison receives projection periods, sums stage-correct expectation, and uses date-weighted capacity across changes.
 
 The PVGIS cache key includes launch date, event ID/date/type/operations, projection algorithm version, and query settings. Spending amount/date/linkage do not affect it. Identical configurations share one PVGIS request; zero-capacity stages use local zero arrays without a request. A relevant change regenerates all stages while preserving top-level latest-active arrays for older clients. Missing or invalid commissioning/history never falls back to another source: actual dashboard data remains visible, while expected values and affected forecasts are disabled with a localized warning.
 

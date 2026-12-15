@@ -293,8 +293,8 @@ export class SupabaseClient implements
 
   async getPlant(
     plantId: Solaroid.Supabase.Plant.Id,
-    includePrivateData = true,
-    includeLocation = includePrivateData,
+    includeDocuments = true,
+    includeLocation = includeDocuments,
     includeGridHistory = true,
   ) {
     const plant = await this.#getPlant(plantId)
@@ -302,7 +302,7 @@ export class SupabaseClient implements
       this.#getPlantRows(plantId, 'days'),
       this.#getPlantRows(plantId, 'months'),
       this.#getPlantRows(plantId, 'month_tariffs'),
-      includePrivateData ? this.#getPlantSpendings(plantId) : Promise.resolve(undefined),
+      this.#getPlantSpendings(plantId),
       this.#getPlantPvChanges(plantId),
       includeGridHistory ? this.#getGridHistory(plantId).catch((error) => {
         console.warn('Grid history read failed', error)
@@ -315,9 +315,9 @@ export class SupabaseClient implements
       plant: plantForAccess(plant, projectionResult.projection, projectionResult.fields, includeLocation),
       days,
       tariffs,
-      projection: projectionForAccess(projectionResult.projection, includePrivateData),
+      projection: projectionResult.projection,
       ...(projectionResult.issue ? { projectionIssue: projectionResult.issue } : {}),
-      months: includePrivateData ? await Promise.all(
+      months: includeDocuments ? await Promise.all(
         months.map(async (row) => {
           // @ts-expect-error TS18046
           const [y, m] = row.date.split('-')
@@ -328,7 +328,7 @@ export class SupabaseClient implements
           }
         }),
       ) : months,
-      ...(spendings ? { spendings } : {}),
+      spendings,
       ...(gridDays ? { gridDays } : {}),
     }
   }
@@ -336,8 +336,7 @@ export class SupabaseClient implements
   async getPlantDataForGranularity(
     plantId: Solaroid.Supabase.Plant.Id,
     granularity: Solaroid.Supabase.Date.Granularity,
-    includePrivateData = false,
-    includeLocation = includePrivateData,
+    includeLocation = false,
   ) {
     let table: string
     let range: Solaroid.Supabase.Date.Range
@@ -371,7 +370,7 @@ export class SupabaseClient implements
       plant: plantForAccess(plant, projectionResult.projection, projectionResult.fields, includeLocation),
       records,
       tariffs,
-      projection: projectionForAccess(projectionResult.projection, includePrivateData),
+      projection: projectionResult.projection,
       ...(projectionResult.issue ? { projectionIssue: projectionResult.issue } : {}),
     }
   }
@@ -526,18 +525,6 @@ export async function projectionForStages(
       monthlyKwh: completeStageProjections[index].monthlyKwh,
       dailyKwh: completeStageProjections[index].dailyKwh,
     })),
-  }
-}
-
-export function projectionForAccess(
-  projection: Solaroid.Supabase.Pvgis.Projection | null,
-  includePrivateData: boolean,
-): Solaroid.Supabase.Pvgis.Projection | null {
-  if (!projection?.periods || includePrivateData) return projection
-
-  return {
-    ...projection,
-    periods: projection.periods.map(({ spendingId: _spendingId, ...period }) => period),
   }
 }
 

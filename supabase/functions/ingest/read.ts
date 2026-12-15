@@ -54,16 +54,15 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
 
   const granularity = params.get('granularity')
   const comparison = params.get('comparison') === '1'
-  const isPrimary = plantId === token.plant_id
-  const includePrivateData = isPrimary && !comparison
+  const includeDocuments = plantId === token.plant_id && !comparison
   const includeLocation = canReadLocation(token, plantId)
 
   if (granularity) {
-    return client.getPlantDataForGranularity(plantId, granularity, includePrivateData, includeLocation)
+    return client.getPlantDataForGranularity(plantId, granularity, includeLocation)
   }
 
   return {
-    ...await client.getPlant(plantId, includePrivateData, includeLocation, !comparison && params.get('gridHistory') !== '0'),
+    ...await client.getPlant(plantId, includeDocuments, includeLocation, !comparison && params.get('gridHistory') !== '0'),
     reads: token.reads,
   }
 }

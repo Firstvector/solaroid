@@ -1,4 +1,4 @@
-import { isPvgisProjectionCacheHit, plantForAccess, projectionForAccess, pvgisProjectionCacheInput } from './client.ts'
+import { isPvgisProjectionCacheHit, plantForAccess, pvgisProjectionCacheInput } from './client.ts'
 
 const plant: Solaroid.Supabase.Plant.Record = {
   id: 'test-plant',
@@ -43,11 +43,9 @@ const fields: readonly Solaroid.Supabase.Plant.Pv.HistoricalField[] = [{
   mounting: 'building',
 }]
 
-Deno.test('own plant projection keeps spending linkage, derived capacity, and location', () => {
-  const visibleProjection = projectionForAccess(projection, true)
+Deno.test('plant access keeps derived capacity and location', () => {
   const visiblePlant = plantForAccess(plant, projection, fields, true)
 
-  if (visibleProjection?.periods?.[1].spendingId !== 7) throw new Error('spending linkage should remain visible')
   if (visiblePlant.capacity_kwp !== 13.12 || visiblePlant.modules !== 32) {
     throw new Error('own plant should receive current capacity from projection events')
   }
@@ -56,13 +54,9 @@ Deno.test('own plant projection keeps spending linkage, derived capacity, and lo
   }
 })
 
-Deno.test('comparison projection exposes field setup but strips spending linkage and coordinates without loc', () => {
-  const visibleProjection = projectionForAccess(projection, false)
+Deno.test('plant access exposes field setup but strips coordinates without loc', () => {
   const visiblePlant = plantForAccess(plant, projection, fields, false)
 
-  if (visibleProjection?.periods?.some((period) => period.spendingId !== undefined)) {
-    throw new Error('spending linkage should be private')
-  }
   if (visiblePlant.capacity_kwp !== 13.12 || visiblePlant.modules !== 32) throw new Error('derived capacity should remain visible')
   if (visiblePlant.pvs?.[0].power !== 13_120 || visiblePlant.pvs?.[0].modules !== 32) {
     throw new Error('current field setup should remain visible')

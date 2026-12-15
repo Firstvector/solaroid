@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal } from "react-dom";
 import {
@@ -73,12 +73,20 @@ import { InfoPopup } from "./InfoPopup";
 import { PdfPreview } from "./PdfPreview";
 import { RecordsButton, RecordsModal } from "./Records";
 import { formatGridDuration, formatGridShare } from "./format-grid-duration";
+import type { CalculationLinkKey } from "./calculation-links";
 import {
-  EMPTY_CALCULATION_LINK_STATE,
-  activeCalculationLink,
-  calculationLinkReducer,
-  type CalculationLinkKey,
-} from "./calculation-links";
+  CalculationSteps,
+  CalculationTraceRows,
+  FormulaResult,
+  LinkedCalculation,
+  MathInfo,
+  StackedValues,
+  linkedValue,
+  type CalculationInputGroup,
+  type MathInfoRow,
+  type StackedValueRow,
+} from "./LinkedCalculation";
+import { WithoutPlantConsumption } from "./WithoutPlantConsumption";
 import "./styles.css";
 
 type RangeKey = "all" | "range";
@@ -9935,66 +9943,15 @@ function WithoutPlantConsumptionInfo({
     },
   );
 
-  const projectedValue = formatKwh(totals.projectedTotal, lang);
-  const lossesValue = formatKwh(totals.lossesTotal, lang);
-  const costValue = formatDisplayMoney(totals.totalCost, currency, lang);
-
   return (
-    <section className="info-modal-section">
-      <h3>{t.withoutPlantProjection}</h3>
-      <p>
-        {lang === "uk" ? (
-          <>Без станції та інвертора інверторних втрат не було б. Розрахунок віднімає <strong>{lossesValue}</strong> втрат від споживання пропорційно денній і нічній часткам. Решта <strong>{projectedValue}</strong> оцінюється за історичними тарифами кожного періоду — за електроенергію довелося б сплатити <strong>{costValue}</strong>.</>
-        ) : (
-          <>Without the plant and inverter, inverter losses would not exist. This estimate subtracts <strong>{lossesValue}</strong> of losses from consumption in proportion to the day and night shares. The remaining <strong>{projectedValue}</strong> is priced with each period's historical tariffs—you would have paid <strong>{costValue}</strong> for electricity.</>
-        )}
-      </p>
-      <MathInfo
-        rows={[
-          {
-            label: t.inverterLossesRemoved,
-            value: (
-              <StackedValues rows={[
-                { label: t.day, value: formatKwh(totals.lossesDay, lang), tone: "day" },
-                { label: t.night, value: formatKwh(totals.lossesNight, lang), tone: "night" },
-                { label: t.total, value: <FormulaResult>{lossesValue}</FormulaResult> },
-              ]} />
-            ),
-          },
-          {
-            label: t.projectedConsumption,
-            value: (
-              <StackedValues rows={[
-                {
-                  label: t.day,
-                  value: <><FormulaResult>{formatKwh(totals.projectedDay, lang)}</FormulaResult> = {formatKwh(totals.consumedDay, lang)} - {formatKwh(totals.lossesDay, lang)}</>,
-                  tone: "day",
-                },
-                {
-                  label: t.night,
-                  value: <><FormulaResult>{formatKwh(totals.projectedNight, lang)}</FormulaResult> = {formatKwh(totals.consumedNight, lang)} - {formatKwh(totals.lossesNight, lang)}</>,
-                  tone: "night",
-                },
-                {
-                  label: t.total,
-                  value: <><FormulaResult>{projectedValue}</FormulaResult> = {formatKwh(totals.consumedTotal, lang)} - {lossesValue}</>,
-                },
-              ]} />
-            ),
-          },
-          {
-            label: t.amountDue,
-            value: (
-              <StackedValues rows={[
-                { label: t.day, value: <FormulaResult>{formatDisplayMoney(totals.dayCost, currency, lang)}</FormulaResult>, tone: "day" },
-                { label: t.night, value: <FormulaResult>{formatDisplayMoney(totals.nightCost, currency, lang)}</FormulaResult>, tone: "night" },
-                { label: t.total, value: <FormulaResult>{costValue}</FormulaResult> },
-              ]} />
-            ),
-          },
-        ]}
-      />
-    </section>
+    <WithoutPlantConsumption
+      totals={totals}
+      t={t}
+      lang={lang}
+      unit={energyUnit(lang)}
+      formatEnergy={(value) => formatNumber(value, 2, 2)}
+      formatMoney={(value) => formatDisplayMoney(value, currency, lang)}
+    />
   );
 }
 
@@ -10306,160 +10263,68 @@ function formatUtilityRecordDate(value: string, lang: Lang) {
   });
 }
 
-interface CalculationLinkContextValue {
-  readonly activeKey: CalculationLinkKey | null;
-  readonly lockedKey: CalculationLinkKey | null;
-  readonly highlightLabel: string;
-  readonly hover: (key: CalculationLinkKey | null) => void;
-  readonly focus: (key: CalculationLinkKey | null) => void;
-  readonly toggle: (key: CalculationLinkKey) => void;
-}
-
-const CalculationLinkContext = React.createContext<CalculationLinkContextValue | null>(null);
-
-function LinkedCalculationScope({
-  highlightLabel,
-  children,
-}: {
-  readonly highlightLabel: string;
-  readonly children: React.ReactNode;
-}) {
-  const [linkState, dispatchLink] = useReducer(calculationLinkReducer, EMPTY_CALCULATION_LINK_STATE);
-  const activeKey = activeCalculationLink(linkState);
-
-  const clearActiveLink = (event: React.MouseEvent<HTMLDivElement>) => {
-    if ((event.target as Element).closest(".linked-calculation-value")) return;
-    dispatchLink({ type: "clear" });
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-  };
-
-  return (
-    <CalculationLinkContext.Provider value={{
-      activeKey,
-      lockedKey: linkState.lockedKey,
-      highlightLabel,
-      hover: (key) => dispatchLink({ type: "hover", key }),
-      focus: (key) => dispatchLink({ type: "focus", key }),
-      toggle: (key) => dispatchLink({ type: "toggle", key }),
-    }}>
-      <div className="linked-calculation" onClick={clearActiveLink}>
-        {children}
-      </div>
-    </CalculationLinkContext.Provider>
-  );
-}
-
-function LinkedCalculationValue({
-  linkKey,
-  label,
-  children,
-}: {
-  readonly linkKey: CalculationLinkKey;
-  readonly label: string;
-  readonly children: React.ReactNode;
-}) {
-  const context = React.useContext(CalculationLinkContext);
-  if (!context) return <>{children}</>;
-
-  const isActive = context.activeKey === linkKey;
-  const isLocked = context.lockedKey === linkKey;
-
-  return (
-    <button
-      type="button"
-      className={`linked-calculation-value${isActive ? " is-active" : ""}`}
-      aria-label={`${label}. ${context.highlightLabel}`}
-      aria-pressed={isLocked}
-      onPointerEnter={(event) => {
-        if (event.pointerType === "mouse") context.hover(linkKey);
-      }}
-      onPointerLeave={(event) => {
-        if (event.pointerType === "mouse") context.hover(null);
-      }}
-      onFocus={() => context.focus(linkKey)}
-      onBlur={() => context.focus(null)}
-      onClick={(event) => {
-        event.stopPropagation();
-        if (isLocked) {
-          context.toggle(linkKey);
-          event.currentTarget.blur();
-          return;
-        }
-        context.toggle(linkKey);
-      }}
-    >
-      {children}
-    </button>
-  );
-}
-
-function UnifiedCalculationInputs({
-  row,
-  t,
-  currency,
-  lang,
-}: {
-  readonly row: MonthRow;
-  readonly t: Record<string, string>;
-  readonly currency: Currency;
-  readonly lang: Lang;
-}) {
+function unifiedCalculationInputs(
+  row: MonthRow,
+  t: Record<string, string>,
+  currency: Currency,
+  lang: Lang,
+): readonly CalculationInputGroup[] {
   const displayMoney = (value: number) => formatDisplayMoney(moneyFromUah(value, currency, row.usdRate), currency, lang);
   const tariff = tariffFromRow(row);
   const linkedEnergy = (key: CalculationLinkKey, label: string, value: number) => (
-    <LinkedCalculationValue linkKey={key} label={label}>{formatKwh(value, lang)}</LinkedCalculationValue>
+    linkedValue(key, label, formatKwh(value, lang))
   );
   const linkedPrice = (key: CalculationLinkKey, label: string, value: number) => (
-    <LinkedCalculationValue linkKey={key} label={label}>{displayMoney(value)} / {energyUnit(lang)}</LinkedCalculationValue>
+    linkedValue(key, label, <>{displayMoney(value)} / {energyUnit(lang)}</>)
   );
 
-  return (
-    <div className="calculation-input-groups unified-calculation-inputs">
-      <CalculationInputGroup
-        title={t.energy}
-        rows={[
-          {
-            label: t.consumed,
-            value: linkedEnergy("consumedTotal", t.consumed, row.consumedTotal),
-            detail: <>{t.day} {linkedEnergy("consumedDay", `${t.consumed} · ${t.day}`, row.consumedDay)} · {t.night} {linkedEnergy("consumedNight", `${t.consumed} · ${t.night}`, row.consumedNight)}</>,
-          },
-          {
-            label: t.import,
-            value: linkedEnergy("importTotal", t.import, row.importTotal),
-            detail: <>{t.day} {linkedEnergy("importDay", `${t.import} · ${t.day}`, row.importDay)} · {t.night} {linkedEnergy("importNight", `${t.import} · ${t.night}`, row.importNight)}</>,
-          },
-          {
-            label: t.export,
-            value: linkedEnergy("exportTotal", t.export, exportTotal(row)),
-            detail: <>{t.day} {linkedEnergy("exportDay", `${t.export} · ${t.day}`, row.exportDay)} · {t.night} {linkedEnergy("exportNight", `${t.export} · ${t.night}`, row.exportNight)}</>,
-          },
-        ]}
-      />
-      <CalculationInputGroup
-        title={t.importPrices}
-        rows={[
-          { label: t.day, value: linkedPrice("importPriceDay", `${t.importPrices} · ${t.day}`, row.importPriceDay) },
-          { label: t.night, value: linkedPrice("importPriceNight", `${t.importPrices} · ${t.night}`, row.importPriceNight) },
-        ]}
-      />
-      {row.electricHeatingThresholdKwh ? (
-        <CalculationInputGroup
-          title={<>{t.after} <LinkedCalculationValue linkKey="electricHeatingThreshold" label={t.electricHeatingThreshold}>{formatKwh(row.electricHeatingThresholdKwh, lang)}</LinkedCalculationValue></>}
-          rows={[
-            { label: t.day, value: linkedPrice("regularImportPriceDay", `${t.regularTier} · ${t.day}`, regularImportDayPrice(tariff)) },
-            { label: t.night, value: linkedPrice("regularImportPriceNight", `${t.regularTier} · ${t.night}`, regularImportNightPrice(tariff)) },
-          ]}
-        />
-      ) : null}
-      <CalculationInputGroup
-        title={t.exportPriceInput}
-        rows={[
-          { label: t.day, value: linkedPrice("netExportPriceDay", `${t.exportPriceInput} · ${t.day}`, netExportPrice(row)) },
-          { label: t.night, value: linkedPrice("netExportPriceNight", `${t.exportPriceInput} · ${t.night}`, netExportNightPrice(row)) },
-        ]}
-      />
-    </div>
-  );
+  return [
+    {
+      key: "energy",
+      title: t.energy,
+      rows: [
+        {
+          label: t.consumed,
+          value: linkedEnergy("consumedTotal", t.consumed, row.consumedTotal),
+          detail: <>{t.day} {linkedEnergy("consumedDay", `${t.consumed} · ${t.day}`, row.consumedDay)} · {t.night} {linkedEnergy("consumedNight", `${t.consumed} · ${t.night}`, row.consumedNight)}</>,
+        },
+        {
+          label: t.import,
+          value: linkedEnergy("importTotal", t.import, row.importTotal),
+          detail: <>{t.day} {linkedEnergy("importDay", `${t.import} · ${t.day}`, row.importDay)} · {t.night} {linkedEnergy("importNight", `${t.import} · ${t.night}`, row.importNight)}</>,
+        },
+        {
+          label: t.export,
+          value: linkedEnergy("exportTotal", t.export, exportTotal(row)),
+          detail: <>{t.day} {linkedEnergy("exportDay", `${t.export} · ${t.day}`, row.exportDay)} · {t.night} {linkedEnergy("exportNight", `${t.export} · ${t.night}`, row.exportNight)}</>,
+        },
+      ],
+    },
+    {
+      key: "importPrices",
+      title: t.importPrices,
+      rows: [
+        { label: t.day, value: linkedPrice("importPriceDay", `${t.importPrices} · ${t.day}`, row.importPriceDay) },
+        { label: t.night, value: linkedPrice("importPriceNight", `${t.importPrices} · ${t.night}`, row.importPriceNight) },
+      ],
+    },
+    ...(row.electricHeatingThresholdKwh ? [{
+      key: "regularImportPrices",
+      title: <>{t.after} {linkedValue("electricHeatingThreshold", t.electricHeatingThreshold, formatKwh(row.electricHeatingThresholdKwh, lang))}</>,
+      rows: [
+        { label: t.day, value: linkedPrice("regularImportPriceDay", `${t.regularTier} · ${t.day}`, regularImportDayPrice(tariff)) },
+        { label: t.night, value: linkedPrice("regularImportPriceNight", `${t.regularTier} · ${t.night}`, regularImportNightPrice(tariff)) },
+      ],
+    }] : []),
+    {
+      key: "exportPrices",
+      title: t.exportPriceInput,
+      rows: [
+        { label: t.day, value: linkedPrice("netExportPriceDay", `${t.exportPriceInput} · ${t.day}`, netExportPrice(row)) },
+        { label: t.night, value: linkedPrice("netExportPriceNight", `${t.exportPriceInput} · ${t.night}`, netExportNightPrice(row)) },
+      ],
+    },
+  ];
 }
 
 function UnifiedRoiInfo({
@@ -10478,24 +10343,31 @@ function UnifiedRoiInfo({
   readonly lang: Lang;
 }) {
   return (
-    <LinkedCalculationScope highlightLabel={t.highlightRelatedValue}>
-      <UnifiedCalculationInputs row={row} t={t} currency={currency} lang={lang} />
-      <section className="unified-calculation-section">
-        <h3>{t.netPayment}</h3>
-        <NetPaymentInfo
-          row={row}
-          commercialDate={commercialDate}
-          dailyRows={dailyRows}
-          t={t}
-          currency={currency}
-          lang={lang}
-        />
-      </section>
-      <section className="unified-calculation-section">
-        <h3>{t.roi}</h3>
-        <RoiInfo row={row} t={t} currency={currency} lang={lang} />
-      </section>
-    </LinkedCalculationScope>
+    <LinkedCalculation
+      highlightLabel={t.highlightRelatedValue}
+      inputs={unifiedCalculationInputs(row, t, currency, lang)}
+      sections={[
+        {
+          key: "netPayment",
+          title: t.netPayment,
+          content: (
+            <NetPaymentInfo
+              row={row}
+              commercialDate={commercialDate}
+              dailyRows={dailyRows}
+              t={t}
+              currency={currency}
+              lang={lang}
+            />
+          ),
+        },
+        {
+          key: "roi",
+          title: t.roi,
+          content: <RoiInfo row={row} t={t} currency={currency} lang={lang} />,
+        },
+      ]}
+    />
   );
 }
 
@@ -10524,9 +10396,6 @@ function RoiInfo({
   const costRows: StackedValueRow[] = [];
   const costParts: RoiCostPart[] = [];
   const consumedTotal = row.consumedDay + row.consumedNight;
-  const linked = (key: CalculationLinkKey, label: string, value: React.ReactNode) => (
-    <LinkedCalculationValue linkKey={key} label={label}>{value}</LinkedCalculationValue>
-  );
   const tierShareFormula = (
     result: number,
     resultKey: CalculationLinkKey,
@@ -10536,7 +10405,7 @@ function RoiInfo({
     zoneLabel: string,
   ) => (
     <>
-      {linked(resultKey, zoneLabel, formatKwh(result, lang))} = {tierTotal} × {linked(zoneKey, zoneLabel, formatNumber(zoneTotal, 2, 2))} / {linked("consumedTotal", t.consumed, formatNumber(consumedTotal, 2, 2))}
+      {linkedValue(resultKey, zoneLabel, formatKwh(result, lang))} = {tierTotal} × {linkedValue(zoneKey, zoneLabel, formatNumber(zoneTotal, 2, 2))} / {linkedValue("consumedTotal", t.consumed, formatNumber(consumedTotal, 2, 2))}
     </>
   );
   const pushCostRow = (
@@ -10557,7 +10426,7 @@ function RoiInfo({
       tone,
       value: (
         <>
-          {linked(costKey, `${t.electricityCostWithoutSolar} · ${label}`, displayMoney(cost))} = {linked(priceKey, `${t.importPrices} · ${label}`, displayMoney(price))} × {linked(energyKey, `${t.consumed} · ${label}`, formatKwh(kwh, lang))}
+          {linkedValue(costKey, `${t.electricityCostWithoutSolar} · ${label}`, displayMoney(cost))} = {linkedValue(priceKey, `${t.importPrices} · ${label}`, displayMoney(price))} × {linkedValue(energyKey, `${t.consumed} · ${label}`, formatKwh(kwh, lang))}
         </>
       ),
       detail,
@@ -10566,10 +10435,10 @@ function RoiInfo({
 
   if (row.electricHeatingThresholdKwh) {
     const threshold = row.electricHeatingThresholdKwh;
-    const thresholdValue = linked("electricHeatingThreshold", t.electricHeatingThreshold, formatNumber(threshold, 2, 2));
+    const thresholdValue = linkedValue("electricHeatingThreshold", t.electricHeatingThreshold, formatNumber(threshold, 2, 2));
     costRows.push({
       label: t.electricHeatingTier,
-      value: <>{t.electricHeatingTier} · {linked("electricHeatingThreshold", t.electricHeatingThreshold, formatKwh(threshold, lang))}</>,
+      value: <>{t.electricHeatingTier} · {linkedValue("electricHeatingThreshold", t.electricHeatingThreshold, formatKwh(threshold, lang))}</>,
       wide: true,
     });
     pushCostRow(
@@ -10595,13 +10464,13 @@ function RoiInfo({
     if (breakdown.regularDay > 0 || breakdown.regularNight > 0) {
       costRows.push({
         label: `${t.regularTier} · ${t.after}`,
-        value: <>{t.regularTier} · {t.after} {linked("electricHeatingThreshold", t.electricHeatingThreshold, formatKwh(threshold, lang))}</>,
+        value: <>{t.regularTier} · {t.after} {linkedValue("electricHeatingThreshold", t.electricHeatingThreshold, formatKwh(threshold, lang))}</>,
         wide: true,
       });
     }
     const regularTierTotal = (
       <>
-        ({linked("consumedTotal", t.consumed, formatNumber(consumedTotal, 2, 2))} - {thresholdValue})
+        ({linkedValue("consumedTotal", t.consumed, formatNumber(consumedTotal, 2, 2))} - {thresholdValue})
       </>
     );
     pushCostRow(
@@ -10633,30 +10502,29 @@ function RoiInfo({
     label: t.total,
     value: costParts.length > 1 ? (
       <>
-        {linked("costWithoutSolar", t.electricityCostWithoutSolar, <FormulaResult>{displayMoney(row.consumedPayment)}</FormulaResult>)} = {costParts.map((part, index) => (
+        {linkedValue("costWithoutSolar", t.electricityCostWithoutSolar, <FormulaResult>{displayMoney(row.consumedPayment)}</FormulaResult>)} = {costParts.map((part, index) => (
           <React.Fragment key={part.key}>
             {index > 0 ? " + " : ""}
-            {linked(part.key, t.electricityCostWithoutSolar, displayMoney(part.amount))}
+            {linkedValue(part.key, t.electricityCostWithoutSolar, displayMoney(part.amount))}
           </React.Fragment>
         ))}
       </>
-    ) : linked("costWithoutSolar", t.electricityCostWithoutSolar, <FormulaResult>{displayMoney(row.consumedPayment)}</FormulaResult>),
+    ) : linkedValue("costWithoutSolar", t.electricityCostWithoutSolar, <FormulaResult>{displayMoney(row.consumedPayment)}</FormulaResult>),
   });
 
   return (
-    <MathInfo
+    <CalculationSteps
       rows={[
         { label: t.electricityCostWithoutSolar, value: <CalculationTraceRows rows={costRows} /> },
         {
           label: t.roi,
           value: (
             <>
-              <FormulaResult>{formatDisplayMoney(roi, currency, lang)}</FormulaResult> = {linked("costWithoutSolar", t.electricityCostWithoutSolar, formatDisplayMoney(costWithoutSolar, currency, lang))} + {linked("netPayment", t.netPayment, formatDisplayMoney(netPayment, currency, lang))}
+              <FormulaResult>{formatDisplayMoney(roi, currency, lang)}</FormulaResult> = {linkedValue("costWithoutSolar", t.electricityCostWithoutSolar, formatDisplayMoney(costWithoutSolar, currency, lang))} + {linkedValue("netPayment", t.netPayment, formatDisplayMoney(netPayment, currency, lang))}
             </>
           ),
         },
       ]}
-      className="net-payment-math roi-calculation-breakdown without-inputs"
     />
   );
 }
@@ -10690,13 +10558,10 @@ function NetPaymentInfo({
   readonly lang: Lang;
 }) {
   const displayMoney = (value: number) => formatDisplayMoney(moneyFromUah(value, currency, row.usdRate), currency, lang);
-  const linked = (key: CalculationLinkKey, label: string, value: React.ReactNode) => (
-    <LinkedCalculationValue linkKey={key} label={label}>{value}</LinkedCalculationValue>
-  );
   const displayMoneyMath = (value: number, linkKey?: CalculationLinkKey, label = t.netPayment): React.ReactNode => {
     const converted = displayMoney(value);
     const result = <FormulaResult>{converted}</FormulaResult>;
-    const linkedResult = linkKey ? linked(linkKey, label, result) : result;
+    const linkedResult = linkKey ? linkedValue(linkKey, label, result) : result;
     if (currency === "UAH") return linkedResult;
     return (
       <>
@@ -10705,8 +10570,8 @@ function NetPaymentInfo({
     );
   };
   const displayEnergyMath = (value: number) => formatNumber(value, 2, 2);
-  const linkedEnergyMath = (key: CalculationLinkKey, label: string, value: number) => linked(key, label, displayEnergyMath(value));
-  const linkedPrice = (key: CalculationLinkKey, label: string, value: number) => linked(key, label, displayMoney(value));
+  const linkedEnergyMath = (key: CalculationLinkKey, label: string, value: number) => linkedValue(key, label, displayEnergyMath(value));
+  const linkedPrice = (key: CalculationLinkKey, label: string, value: number) => linkedValue(key, label, displayMoney(value));
   const tariff = tariffFromRow(row);
   const importCostRows = (
     breakdown: ImportCostBreakdown,
@@ -10768,7 +10633,7 @@ function NetPaymentInfo({
           {displayMoneyMath(breakdown.total * totalMultiplier, totalLinkKey, totalLabel)} = {costParts.map((part, index) => (
             <React.Fragment key={part.key}>
               {index > 0 ? " + " : ""}
-              {linked(part.key, totalLabel, displayCostPart(part.amount))}
+              {linkedValue(part.key, totalLabel, displayCostPart(part.amount))}
             </React.Fragment>
           ))}
         </>
@@ -10785,7 +10650,7 @@ function NetPaymentInfo({
             {displayMoneyMath(breakdown.total * totalMultiplier, totalLinkKey, totalLabel)} = -({costParts.length > 1 ? costParts.map((part, index) => (
               <React.Fragment key={part.key}>
                 {index > 0 ? " + " : ""}
-                {linked(part.key, totalLabel, displayCostPart(part.amount))}
+                {linkedValue(part.key, totalLabel, displayCostPart(part.amount))}
               </React.Fragment>
             )) : displayMoney(breakdown.total)})
           </>
@@ -10890,7 +10755,7 @@ function NetPaymentInfo({
                 label: t.total,
                 value: (
                   <>
-                    {displayMoneyMath(row.electricityPayment, "netPayment", t.netPayment)} = {linked("beforePayment", t.beforeCommercialDate, displayMoney(beforePayment))} + {linked("afterPayment", t.fromCommercialDate, displayMoney(afterPayment))}
+                    {displayMoneyMath(row.electricityPayment, "netPayment", t.netPayment)} = {linkedValue("beforePayment", t.beforeCommercialDate, displayMoney(beforePayment))} + {linkedValue("afterPayment", t.fromCommercialDate, displayMoney(afterPayment))}
                   </>
                 ),
               },
@@ -10926,7 +10791,7 @@ function NetPaymentInfo({
         label: `${t.netSurplus} · ${energyUnit(lang)}`,
         value: (
           <>
-            {linked("netSurplus", t.netSurplus, <FormulaResult>{displayEnergyMath(surplus)}</FormulaResult>)} = {linkedEnergyMath("exportTotal", t.export, exportTotal(row))} - {linkedEnergyMath("importTotal", t.import, row.importTotal)}
+            {linkedValue("netSurplus", t.netSurplus, <FormulaResult>{displayEnergyMath(surplus)}</FormulaResult>)} = {linkedEnergyMath("exportTotal", t.export, exportTotal(row))} - {linkedEnergyMath("importTotal", t.import, row.importTotal)}
           </>
         ),
       },
@@ -10976,7 +10841,7 @@ function NetPaymentInfo({
                 label: t.day,
                 value: (
                   <>
-                    {linked("coveredImportDay", `${t.exportedOffset} · ${t.day}`, <FormulaResult>{displayEnergyMath(coveredDay)}</FormulaResult>)} = {linkedEnergyMath("exportTotal", t.export, exportTotal(row))} × {linkedEnergyMath("importDay", `${t.import} · ${t.day}`, row.importDay)} / {linkedEnergyMath("importTotal", t.import, row.importTotal)}
+                    {linkedValue("coveredImportDay", `${t.exportedOffset} · ${t.day}`, <FormulaResult>{displayEnergyMath(coveredDay)}</FormulaResult>)} = {linkedEnergyMath("exportTotal", t.export, exportTotal(row))} × {linkedEnergyMath("importDay", `${t.import} · ${t.day}`, row.importDay)} / {linkedEnergyMath("importTotal", t.import, row.importTotal)}
                   </>
                 ),
               },
@@ -10984,7 +10849,7 @@ function NetPaymentInfo({
                 label: t.night,
                 value: (
                   <>
-                    {linked("coveredImportNight", `${t.exportedOffset} · ${t.night}`, <FormulaResult>{displayEnergyMath(coveredNight)}</FormulaResult>)} = {linkedEnergyMath("exportTotal", t.export, exportTotal(row))} × {linkedEnergyMath("importNight", `${t.import} · ${t.night}`, row.importNight)} / {linkedEnergyMath("importTotal", t.import, row.importTotal)}
+                    {linkedValue("coveredImportNight", `${t.exportedOffset} · ${t.night}`, <FormulaResult>{displayEnergyMath(coveredNight)}</FormulaResult>)} = {linkedEnergyMath("exportTotal", t.export, exportTotal(row))} × {linkedEnergyMath("importNight", `${t.import} · ${t.night}`, row.importNight)} / {linkedEnergyMath("importTotal", t.import, row.importTotal)}
                   </>
                 ),
               },
@@ -11001,7 +10866,7 @@ function NetPaymentInfo({
                 label: t.day,
                 value: (
                   <>
-                    {linked("remainingImportDay", `${t.remainingImport} · ${t.day}`, <FormulaResult>{displayEnergyMath(remainingDay)}</FormulaResult>)} = {linkedEnergyMath("importDay", `${t.import} · ${t.day}`, row.importDay)} - {linkedEnergyMath("coveredImportDay", `${t.exportedOffset} · ${t.day}`, coveredDay)}
+                    {linkedValue("remainingImportDay", `${t.remainingImport} · ${t.day}`, <FormulaResult>{displayEnergyMath(remainingDay)}</FormulaResult>)} = {linkedEnergyMath("importDay", `${t.import} · ${t.day}`, row.importDay)} - {linkedEnergyMath("coveredImportDay", `${t.exportedOffset} · ${t.day}`, coveredDay)}
                   </>
                 ),
               },
@@ -11009,7 +10874,7 @@ function NetPaymentInfo({
                 label: t.night,
                 value: (
                   <>
-                    {linked("remainingImportNight", `${t.remainingImport} · ${t.night}`, <FormulaResult>{displayEnergyMath(remainingNight)}</FormulaResult>)} = {linkedEnergyMath("importNight", `${t.import} · ${t.night}`, row.importNight)} - {linkedEnergyMath("coveredImportNight", `${t.exportedOffset} · ${t.night}`, coveredNight)}
+                    {linkedValue("remainingImportNight", `${t.remainingImport} · ${t.night}`, <FormulaResult>{displayEnergyMath(remainingNight)}</FormulaResult>)} = {linkedEnergyMath("importNight", `${t.import} · ${t.night}`, row.importNight)} - {linkedEnergyMath("coveredImportNight", `${t.exportedOffset} · ${t.night}`, coveredNight)}
                   </>
                 ),
               },
@@ -11040,7 +10905,7 @@ function NetPaymentInfo({
     );
   }
 
-  return <MathInfo rows={rows} className="net-payment-math net-payment-breakdown without-inputs" />;
+  return <CalculationSteps rows={rows} />;
 }
 
 function commercialTransitionRows(row: MonthRow, commercialDate: Date | undefined, dailyRows: readonly MonthRow[]) {
@@ -11226,130 +11091,6 @@ function ExpensesInfo({ t, lang, currency, spendings, spendingUsdRateById }: Exp
       }))}
     />
   );
-}
-
-function MathInfo({
-  rows,
-  className,
-}: {
-  readonly rows: readonly MathInfoRow[];
-  readonly className?: string;
-}) {
-  return (
-    <dl className={["math-info", className ?? ""].filter(Boolean).join(" ")}>
-      {rows.map((row) => (
-        <div key={row.key ?? row.label}>
-          {row.hideLabel ? null : <dt>{row.label}</dt>}
-          <dd>{row.value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-interface MathInfoRow {
-  readonly key?: string;
-  readonly label: string;
-  readonly hideLabel?: boolean;
-  readonly value: React.ReactNode;
-}
-
-interface CalculationInputRow {
-  readonly label: string;
-  readonly value: React.ReactNode;
-  readonly detail?: React.ReactNode;
-}
-
-interface CalculationInputGroupProps {
-  readonly title: React.ReactNode;
-  readonly rows: readonly CalculationInputRow[];
-}
-
-function CalculationInputGroup({ title, rows }: CalculationInputGroupProps) {
-  return (
-    <section className="calculation-input-group">
-      <h3>{title}</h3>
-      <dl>
-        {rows.map((row, index) => (
-          <div key={`${row.label}-${index}`}>
-            <dt>{row.label}</dt>
-            <dd>
-              <span>{row.value}</span>
-              {row.detail ? <small>{row.detail}</small> : null}
-            </dd>
-          </div>
-        ))}
-      </dl>
-    </section>
-  );
-}
-
-function CalculationTraceRows({
-  rows,
-}: {
-  readonly rows: readonly StackedValueRow[];
-}) {
-  return (
-    <div className="calculation-trace-rows">
-      {rows.map((row, index) => (
-        <div key={`${row.label}-${index}`}>
-          {row.wide ? (
-            <span className="calculation-trace-divider">{row.value ?? row.label}</span>
-          ) : (
-            <>
-              <span className={row.tone ? `calculation-trace-label ${row.tone}` : "calculation-trace-label"}>
-                {row.label}
-              </span>
-              <span className="calculation-trace-formula">{row.value ?? row.label}</span>
-              {row.detail ? <span className="calculation-trace-detail">{row.detail}</span> : null}
-            </>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function StackedValues({
-  rows,
-}: {
-  readonly rows: readonly StackedValueRow[];
-}) {
-  return (
-    <span className="stacked-values">
-      {rows.map((row, index) => (
-        <span key={`${row.label}-${index}`} className={row.wide ? "stacked-values-wide" : undefined}>
-          {row.wide ? (
-            <>
-              <b aria-hidden="true" />
-              <span>{row.value ?? row.label}</span>
-            </>
-          ) : (
-            <>
-              <b>{row.label}</b>
-              <span className={row.tone ? `stacked-values-${row.tone}` : undefined}>{row.value}</span>
-            </>
-          )}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-interface StackedValueRow {
-  readonly label: string
-  readonly value?: React.ReactNode
-  readonly detail?: React.ReactNode
-  readonly tone?: "day" | "night"
-  readonly wide?: boolean
-}
-
-function FormulaResult({
-  children,
-}: {
-  readonly children: React.ReactNode;
-}) {
-  return <mark className="formula-result">{children}</mark>;
 }
 
 function Th({

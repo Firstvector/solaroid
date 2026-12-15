@@ -4510,83 +4510,39 @@ h2 {
   text-align: right;
 }
 
-.net-payment-math dd,
-.net-payment-math .stacked-values > span > span,
-.net-payment-math .formula-result,
-.net-payment-math .tax-inline-values,
-.net-payment-math .positive,
-.net-payment-math .negative,
-.net-payment-math .muted {
+.calculation-steps dd,
+.calculation-steps .stacked-values > span > span,
+.calculation-steps .formula-result,
+.calculation-steps .tax-inline-values,
+.calculation-steps .positive,
+.calculation-steps .negative,
+.calculation-steps .muted {
   font-weight: 500;
 }
 
-.net-payment-breakdown {
+.calculation-steps {
   counter-reset: calculation-step;
   gap: 8px;
 }
 
-.net-payment-breakdown > div {
+.calculation-steps > div {
   gap: 6px;
   padding: 7px 0;
   border-bottom: 0;
 }
 
-.net-payment-breakdown > div:nth-child(n + 2) > dt::before {
+.calculation-steps > div > dt::before {
   counter-increment: calculation-step;
   content: counter(calculation-step) ". ";
 }
 
-.net-payment-breakdown > div:nth-child(n + 2) > dd {
+.calculation-steps > div > dd {
   overflow-x: auto;
   white-space: nowrap;
   scrollbar-width: none;
 }
 
-.net-payment-breakdown > div:nth-child(n + 2) > dd::-webkit-scrollbar {
-  display: none;
-}
-
-.roi-calculation-breakdown {
-  counter-reset: calculation-step;
-  gap: 8px;
-}
-
-.roi-calculation-breakdown > div {
-  gap: 6px;
-  padding: 7px 0;
-  border-bottom: 0;
-}
-
-.roi-calculation-breakdown > div:nth-child(n + 2) > dt::before {
-  counter-increment: calculation-step;
-  content: counter(calculation-step) ". ";
-}
-
-.roi-calculation-breakdown > div:nth-child(n + 2) > dd {
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
-}
-
-.roi-calculation-breakdown > div:nth-child(n + 2) > dd::-webkit-scrollbar {
-  display: none;
-}
-
-.net-payment-breakdown.without-inputs > div > dt::before,
-.roi-calculation-breakdown.without-inputs > div > dt::before {
-  counter-increment: calculation-step;
-  content: counter(calculation-step) ". ";
-}
-
-.net-payment-breakdown.without-inputs > div > dd,
-.roi-calculation-breakdown.without-inputs > div > dd {
-  overflow-x: auto;
-  white-space: nowrap;
-  scrollbar-width: none;
-}
-
-.net-payment-breakdown.without-inputs > div > dd::-webkit-scrollbar,
-.roi-calculation-breakdown.without-inputs > div > dd::-webkit-scrollbar {
+.calculation-steps > div > dd::-webkit-scrollbar {
   display: none;
 }
 
@@ -4991,7 +4947,7 @@ h2 {
   align-items: baseline;
 }
 
-.net-payment-math .stacked-values > span {
+.calculation-steps .stacked-values > span {
   grid-template-columns: 130px minmax(0, 1fr);
 }
 
@@ -5030,7 +4986,7 @@ h2 {
 
 .calculation-input-groups {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 
 .linked-calculation {
@@ -5038,16 +4994,12 @@ h2 {
   gap: 18px;
 }
 
-.unified-calculation-inputs {
-  gap: 12px;
-}
-
-.unified-calculation-section {
+.calculation-section {
   display: grid;
   gap: 7px;
 }
 
-.unified-calculation-section > h3 {
+.calculation-section > h3 {
   margin: 0;
   color: var(--text);
   font-size: var(--fs-base);
@@ -5208,16 +5160,6 @@ h2 {
 
 .calculation-trace-detail::-webkit-scrollbar {
   display: none;
-}
-
-.net-payment-math dd,
-.net-payment-math .stacked-values > span > span,
-.net-payment-math .formula-result,
-.net-payment-math .tax-inline-values,
-.net-payment-math .positive,
-.net-payment-math .negative,
-.net-payment-math .muted {
-  font-weight: 500;
 }
 
 .formula-result {

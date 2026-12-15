@@ -38,6 +38,15 @@ export type CalculationLinkKey =
   | "netPayment"
   | "costWithoutSolar"
   | "roi"
+  | "lossesTotal"
+  | "lossesDay"
+  | "lossesNight"
+  | "projectedTotal"
+  | "projectedDay"
+  | "projectedNight"
+  | "projectedTotalCost"
+  | "projectedDayCost"
+  | "projectedNightCost"
 
 export interface CalculationLinkState {
   readonly hoveredKey: CalculationLinkKey | null

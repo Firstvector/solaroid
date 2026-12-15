@@ -16,9 +16,9 @@ export function formatGridDuration(
     || `<1\u00a0${units[2]}`
 }
 
-const shareNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
-
-export function formatGridShare(percent: number | undefined) {
+export function formatGridShare(percent: number | undefined, digits: 0 | 2 = 2) {
   if (percent === undefined) return '—'
-  return percent > 0 && percent < 0.01 ? '<0.01%' : `${shareNumber.format(percent)}%`
+  const smallest = digits ? 0.01 : 1
+  return percent > 0 && percent < smallest ? `<${smallest}%`
+    : `${percent.toLocaleString('en-US', { maximumFractionDigits: digits })}%`
 }

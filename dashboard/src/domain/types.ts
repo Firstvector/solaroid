@@ -241,6 +241,7 @@ export interface PlantComparison {
   readonly plantId: string
   readonly rows: readonly MonthRow[]
   readonly dailyRows: readonly MonthRow[]
+  readonly gridDays?: readonly GridHistoryDay[]
   readonly scopes: readonly string[]
   readonly capacityKwp?: number
   readonly modules?: number

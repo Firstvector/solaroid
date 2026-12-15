@@ -87,7 +87,7 @@ Deno.test('raw ingest token keeps full location access to its own plant', async 
   deepStrictEqual(includeDocuments, [true, false])
 })
 
-Deno.test('comparison batch checks each plant and its location scope before reading lean snapshots', async () => {
+Deno.test('comparison batch checks each plant and its location scope before reading snapshots with grid history', async () => {
   const documentReads: boolean[] = []
   const locationReads: boolean[] = []
   const gridReads: boolean[] = []
@@ -100,11 +100,11 @@ Deno.test('comparison batch checks each plant and its location scope before read
   await rejects(read(request(Array(6).fill('compare=bondas').join('&')), scopedToken, client), ZodError)
   deepStrictEqual(documentReads, [])
 
-  const result = await read(request('compare=levched&compare=bondas&compare=levched&gridHistory=1&files=true'), scopedToken, client)
+  const result = await read(request('compare=levched&compare=bondas&compare=levched&files=true'), scopedToken, client)
   deepStrictEqual('comparison' in result && result.comparison?.map(({ plant }) => plant.id), ['levched', 'bondas'])
   deepStrictEqual(documentReads, [false, false])
   deepStrictEqual(locationReads, [true, false])
-  deepStrictEqual(gridReads, [false, false])
+  deepStrictEqual(gridReads, [true, true])
 })
 
 Deno.test('comparison batch keeps successful plants when one read fails', async () => {
@@ -203,16 +203,16 @@ Deno.test('full assigned-plant reads include grid history independently of docum
       deepStrictEqual('months' in comparison && comparison.months, [{ date: '2026-12-01' }])
       deepStrictEqual('days' in comparison && comparison.days, [])
     }
-    const batch = await read(request('?compare=bondas&compare=levched&gridHistory=1&files=true'), token, client)
+    const batch = await read(request('?compare=bondas&compare=levched&files=true'), token, client)
     deepStrictEqual('comparison' in batch && batch.comparison?.map((snapshot) => ({
-      id: snapshot.plant.id, months: snapshot.months, spendings: 'spendings' in snapshot, grid: 'gridDays' in snapshot,
+      id: snapshot.plant.id, months: snapshot.months, spendings: 'spendings' in snapshot, grid: 'gridDays' in snapshot && snapshot.gridDays,
     })), [
-      { id: 'bondas', months: [{ date: '2026-12-01' }], spendings: true, grid: false },
-      { id: 'levched', months: [{ date: '2026-12-01' }], spendings: true, grid: false },
+      { id: 'bondas', months: [{ date: '2026-12-01' }], spendings: true, grid: gridDays },
+      { id: 'levched', months: [{ date: '2026-12-01' }], spendings: true, grid: gridDays },
     ])
     await rejects(read(request('?plant=unassigned&comparison=1'), token, client), ForbiddenError)
     deepStrictEqual(documentReads, ['month_docs'])
-    deepStrictEqual(gridReads, [{ p_plant_id: 'bondas' }, { p_plant_id: 'levched' }])
+    deepStrictEqual(gridReads, ['bondas', 'levched', 'bondas', 'levched'].map((id) => ({ p_plant_id: id })))
 
     failGridRead = true
     const degraded = await read(request('?plant=levched'), token, client)

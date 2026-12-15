@@ -17,9 +17,10 @@ import type {
   Tariff,
 } from './types'
 import { rowRoiMoney, type Currency } from './money'
-import { elapsedKyivPeriodMs, type DateBounds } from './date-range'
+import { calendarPeriods, elapsedKyivPeriodMs, kyivDayBounds, type DateBounds } from './date-range'
 
 export const PERCENT_DIVISOR = 100
+export const HOUR_MS = 3_600_000
 export const ELECTRIC_HEATING_REGULAR_PRICE_MULTIPLIER = 4.32 / 2.64
 
 export function comparisonMetricDelta(value: number | undefined, reference: number | undefined) {
@@ -73,6 +74,14 @@ export function gridPeriodTotals(days: readonly GridHistoryDay[], keys: readonly
   }
   const periods: readonly GridPeriod[] = keys.map((key) => ({ key, totals: byPeriod.get(key) }))
   return { periods, total }
+}
+
+/** Off-grid hours by `YYYY-MM-DD` day of a month, or by `YYYY-MM` month of a year. Untracked periods are left out. */
+export function gridOffHours(days: readonly GridHistoryDay[], period: string, mode: 'monthly' | 'daily'): ReadonlyMap<string, number> {
+  const own = days.filter(({ date }) => date.startsWith(period))
+  const keys = calendarPeriods([own[0]?.date ?? '', own.at(-1)?.date ?? ''], mode)
+  return new Map(gridPeriodTotals(own, keys, mode === 'monthly').periods.flatMap(({ key, totals }) =>
+    totals ? [[key, totals.offMs / HOUR_MS] as const] : []))
 }
 
 export function gridTimeShares(totals: GridTotals | undefined, bounds: DateBounds, period: 'monthly' | 'daily', asOf: number) {
@@ -153,6 +162,57 @@ export function gridOutages(days: readonly GridHistoryDay[]): readonly GridOutag
     })
   }
   return outages
+}
+
+interface GridTimeRange {
+  readonly from: number
+  readonly until: number
+}
+
+export interface GridDayOutage extends GridTimeRange {
+  readonly spans: readonly GridTimeRange[]
+  readonly observedMs: number
+  readonly confirmedStart: boolean
+  readonly end: GridOutage['end']
+  readonly partial: boolean
+}
+
+export interface GridOutageDay extends GridTimeRange {
+  readonly date: string
+  readonly on: readonly GridTimeRange[]
+  readonly outages: readonly GridDayOutage[]
+}
+
+/** Days with off-grid time in a `YYYY-MM` or `YYYY-MM-DD` period. Outages are cut at Kyiv midnight. */
+export function gridOutageDays(days: readonly GridHistoryDay[], period: string): readonly GridOutageDay[] {
+  const outages = gridOutages(days)
+  const result: GridOutageDay[] = []
+  for (const { date, spans } of days) {
+    if (!date.startsWith(period)) continue
+    const ranges = (state: GridHistorySpan['state']) => spans.filter((span) => span.state === state)
+      .map((span): GridTimeRange => ({ from: gridTime(span.from), until: gridTime(span.until) }))
+    const off = ranges('off')
+    if (!off.length) continue
+
+    const [dayFrom, dayUntil] = kyivDayBounds(date)
+    result.push({
+      date, from: dayFrom, until: dayUntil, on: ranges('on'),
+      outages: outages.filter((outage) => outage.firstDate <= date && outage.lastDate >= date).map((outage) => {
+        const from = Math.max(outage.from, dayFrom)
+        const until = Math.min(outage.until, dayUntil)
+        const own = off.filter((span) => span.from >= outage.from && span.until <= outage.until)
+        const observedMs = own.reduce((sum, span) => sum + span.until - span.from, 0)
+        const confirmedStart = outage.confirmedStart || outage.firstDate < date
+        const end = outage.lastDate > date ? 'confirmed' : outage.end
+        return {
+          from, until, spans: own, observedMs, confirmedStart, end,
+          // Summing recorded spans can lose a fraction of a millisecond.
+          partial: !confirmedStart || end === 'unknown' || until - from - observedMs > 1,
+        }
+      }),
+    })
+  }
+  return result
 }
 
 export function gridOutageRecords(days: readonly GridHistoryDay[], [from, to]: DateBounds, limit = 10) {

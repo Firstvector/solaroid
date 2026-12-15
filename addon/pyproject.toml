@@ -5,7 +5,7 @@ requires = [
 
 [project]
 name = "solaroid"
-version = "0.1.38"
+version = "0.1.39"
 requires-python = ">= 3.12"
 dependencies = [
     "requests",

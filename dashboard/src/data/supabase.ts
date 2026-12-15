@@ -77,6 +77,7 @@ interface PlantSnapshot {
   readonly tariffs?: readonly TariffRecord[]
   readonly projection?: ProductionProjectionRecord | null
   readonly projectionIssue?: ProjectionIssue
+  readonly gridDays?: readonly GridHistoryDay[]
 }
 
 interface ApiResponse extends Partial<PlantSnapshot> {
@@ -85,7 +86,6 @@ interface ApiResponse extends Partial<PlantSnapshot> {
   readonly documentUrl?: string
   readonly reads?: Readonly<Record<string, readonly string[]>> | readonly string[]
   readonly spendings?: readonly PlantSpendingRecord[]
-  readonly gridDays?: readonly GridHistoryDay[]
   readonly comparison?: readonly PlantSnapshot[]
 }
 
@@ -152,7 +152,6 @@ export async function loadDashboardData(): Promise<LoadedData> {
     readablePlantScopes,
     scopes: currentPlantScopes(readablePlantScopes, loaded.plantId),
     spendings: Array.isArray(data.spendings) ? data.spendings.map(toPlantSpending) : [],
-    gridDays: Array.isArray(data.gridDays) ? data.gridDays : undefined,
   }
 }
 
@@ -174,6 +173,7 @@ export function toLoadedPlant({
   tariffs = [],
   projection,
   projectionIssue,
+  gridDays,
 }: PlantSnapshot): PlantComparison {
   const monthlyRates = latestUsdRateByMonth(days)
   const fallbackUsdRate = latestPositiveRate(days)
@@ -197,6 +197,7 @@ export function toLoadedPlant({
     plantId: plant.id,
     rows,
     dailyRows,
+    gridDays: Array.isArray(gridDays) ? gridDays : undefined,
     scopes: [],
     capacityKwp: plant.capacity_kwp,
     modules: plant.modules,

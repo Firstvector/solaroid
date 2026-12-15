@@ -1,3 +1,6 @@
+import { monthKey } from './date-range'
+import type { PlantComparison } from './types'
+
 export const MIN_COMPARISON_PLANTS = 2
 export const MAX_COMPARISON_PLANTS = 5
 
@@ -45,4 +48,13 @@ export function toggleComparisonPlant(
 
 export function sameComparisonPlants(first: readonly string[], second: readonly string[]) {
   return first.length === second.length && first.every((plantId, index) => plantId === second[index])
+}
+
+/** Months and years with energy readings or grid history. */
+export function comparisonPeriods(plants: readonly Pick<PlantComparison, 'rows' | 'dailyRows' | 'gridDays'>[]) {
+  const gridDates = plants.flatMap(({ gridDays = [] }) => gridDays.map(({ date }) => date))
+  return {
+    months: new Set([...plants.flatMap(({ dailyRows }) => dailyRows.map((row) => monthKey(row.date))), ...gridDates.map((date) => date.slice(0, 7))]),
+    years: new Set([...plants.flatMap(({ rows }) => rows.map((row) => String(row.date.getFullYear()))), ...gridDates.map((date) => date.slice(0, 4))]),
+  }
 }

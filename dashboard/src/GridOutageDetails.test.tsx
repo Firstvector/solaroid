@@ -1,92 +1,97 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { gridOutages, type GridOutage } from './domain/formulas'
-import type { GridHistoryDay } from './domain/types'
+import type { GridHistoryDay, GridHistorySpan } from './domain/types'
 import { GridOutageDetails } from './GridOutageDetails'
 
-function outage(firstDate: string, start: string, end: string, overrides: Partial<GridOutage> = {}): GridOutage {
-  const from = Date.parse(start)
-  const until = Date.parse(end)
-  return {
-    from, until, firstDate, lastDate: firstDate, observedMs: until - from,
-    confirmedStart: true, end: 'confirmed', partial: false, ...overrides,
-  }
+function span(state: GridHistorySpan['state'], from: string, until: string, starts = false): GridHistorySpan {
+  return { from, until, state, ...(starts ? { confirmedStart: true } : {}) }
 }
 
+// Kyiv time: an overnight outage from Dec 12 23:40 to Dec 13 01:10, two short ones, and one still going on Dec 14.
+const days: readonly GridHistoryDay[] = [
+  { date: '2026-12-12', observedUntil: '2026-12-12T22:00:00Z', spans: [
+    span('on', '2026-12-11T22:00:00Z', '2026-12-12T21:40:00Z'),
+    span('off', '2026-12-12T21:40:00Z', '2026-12-12T22:00:00Z', true),
+  ] },
+  { date: '2026-12-13', observedUntil: '2026-12-13T22:00:00Z', spans: [
+    span('off', '2026-12-12T22:00:00Z', '2026-12-12T23:10:00Z'),
+    span('on', '2026-12-12T23:10:00Z', '2026-12-13T09:45:00Z'),
+    span('off', '2026-12-13T09:45:00Z', '2026-12-13T09:48:00Z', true),
+    span('on', '2026-12-13T09:48:00Z', '2026-12-13T10:06:10Z'),
+    span('off', '2026-12-13T10:06:10Z', '2026-12-13T10:06:15Z', true),
+    span('on', '2026-12-13T10:06:15Z', '2026-12-13T22:00:00Z'),
+  ] },
+  { date: '2026-12-14', observedUntil: '2026-12-14T10:00:00Z', spans: [
+    span('on', '2026-12-13T22:00:00Z', '2026-12-14T07:00:00Z'),
+    span('off', '2026-12-14T07:00:00Z', '2026-12-14T10:00:00Z', true),
+  ] },
+]
 const asOf = Date.parse('2026-12-14T10:00:00Z')
-const render = (outages: readonly GridOutage[], lang: 'en' | 'uk' = 'en', days: readonly GridHistoryDay[] = []) =>
-  renderToStaticMarkup(createElement(GridOutageDetails, { outages, days, asOf, lang }))
+const render = (period: string, lang: 'en' | 'uk' = 'en', source = days) =>
+  renderToStaticMarkup(createElement(GridOutageDetails, { days: source, period, asOf, lang }))
 
 describe('Grid outage details', () => {
-  it('groups by Kyiv start day, shows short events to the second, and keeps overnight events together', () => {
-    const markup = render([
-      outage('2026-12-12', '2026-12-12T21:40:00Z', '2026-12-12T23:10:00Z', { lastDate: '2026-12-13' }),
-      outage('2026-12-13', '2026-12-13T09:45:00Z', '2026-12-13T09:48:00Z'),
-      outage('2026-12-13', '2026-12-13T10:06:10Z', '2026-12-13T10:06:15Z'),
-    ])
+  it('lists the days of a month, latest first, with only the latest one open', () => {
+    const markup = render('2026-12')
 
-    expect(markup).not.toContain('<table')
-    expect(markup.match(/<h3>/g)).toHaveLength(2)
-    expect(markup.indexOf('Sun, Dec 13')).toBeLessThan(markup.indexOf('Sat, Dec 12'))
-    expect(markup.indexOf('12:06:10</time>')).toBeLessThan(markup.indexOf('11:45</time>'))
-    expect(markup).toContain('>12:06:15</time>')
-    expect(markup).toContain('>11:48</time>')
-    expect(markup).toContain('>Dec 13, 01:10</time>')
-    expect(markup).toContain('>1\u00a0h 30\u00a0m<')
-    expect(markup).toContain('>5\u00a0s<')
-    expect(markup.match(/<li>/g)).toHaveLength(3)
+    expect(markup.match(/<h3>/g)).toHaveLength(3)
+    expect(markup.indexOf('>Dec 14<')).toBeLessThan(markup.indexOf('>Dec 13<'))
+    expect(markup.indexOf('>Dec 13<')).toBeLessThan(markup.indexOf('>Dec 12<'))
+    expect(markup.match(/aria-expanded="(true|false)"/g)).toEqual([
+      'aria-expanded="true"', 'aria-expanded="false"', 'aria-expanded="false"',
+    ])
+    expect(markup).toContain('<span>3 h</span><span class="grid-outage-share">25%</span>')
+    expect(markup).toContain('<span>1 h 13 m</span><span class="grid-outage-share">5%</span>')
+    expect(markup.match(/<li>/g)).toHaveLength(1)
+    expect(markup).toContain('>09:00</time> – now')
     expect(markup).not.toContain('grid-outage-footnote')
   })
 
-  it('labels a midnight end date even when the last observed off span is on the previous day', () => {
-    const markup = render([outage('2026-12-31', '2026-12-31T21:55:00Z', '2026-12-31T22:00:00Z')])
-    expect(markup).toContain('Thu, Dec 31, 2026')
-    expect(markup).toContain('>Jan 1, 2027, 00:00</time>')
+  it('shows a single day open, from morning to night, cut at midnight', () => {
+    const markup = render('2026-12-13')
+
+    expect(markup).not.toContain('aria-expanded')
+    expect(markup).toContain('>Off-grid</span>')
+    expect([...markup.matchAll(/<time[^>]*>([^<]*)<\/time>/g)].map(([, text]) => text)).toEqual([
+      '00:00', '01:10', '11:45', '11:48', '12:06:10', '12:06:15',
+    ])
+    expect(markup).toContain('>1 h 10 m<')
+    expect(markup).toContain('>5 s<')
+    expect(render('2026-12-12')).toContain('>24:00</time>')
   })
 
-  it('summarizes durations and shares below each Kyiv day without counting gaps', () => {
-    const days: readonly GridHistoryDay[] = [
-      { date: '2026-12-13', observedUntil: '2026-12-13T22:00:00Z', spans: [
-        { state: 'on', from: '2026-12-12T22:00:00Z', until: '2026-12-13T10:00:00Z' },
-        { state: 'off', from: '2026-12-13T10:00:00Z', until: '2026-12-13T16:00:00Z', confirmedStart: true },
-        { state: 'unavailable', from: '2026-12-13T16:00:00Z', until: '2026-12-13T22:00:00Z' },
-      ] },
-      { date: '2026-12-14', observedUntil: '2026-12-14T10:00:00Z', spans: [
-        { state: 'on', from: '2026-12-13T22:00:00Z', until: '2026-12-14T07:00:00Z' },
-        { state: 'off', from: '2026-12-14T07:00:00Z', until: '2026-12-14T10:00:00Z', confirmedStart: true },
-      ] },
-    ]
-    const markup = render(gridOutages(days), 'en', days)
-    const summaries = markup.match(/<\/ul><div class="grid-outage-summary".*?<\/div>/g) ?? []
-
-    expect(summaries).toHaveLength(2)
-    expect(summaries[0]).toContain('On-grid: 9\u00a0h · 75%, Off-grid: 3\u00a0h · 25%')
-    expect(summaries[1]).toContain('On-grid: 12\u00a0h · 50%, Off-grid: 6\u00a0h · 25%')
-    expect(summaries[0]).toContain('class="grid-outage-share-on" aria-hidden="true">9\u00a0h · 75%</span>')
-    expect(summaries[0]).toContain('class="grid-outage-share-off" aria-hidden="true">3\u00a0h · 25%</span>')
-    expect(summaries[0]).not.toContain('>On-grid:')
+  it('draws time in proportion to the day and leaves unobserved time blank', () => {
+    expect(render('2026-12-14')).toContain(
+      '<i class="is-on" style="left:0.000%;width:37.500%"></i><i style="left:37.500%;width:12.500%"></i></span>',
+    )
   })
 
-  it('retains observed times and names incomplete boundaries and ongoing events', () => {
-    const markup = render([
-      outage('2026-12-13', '2026-12-13T09:30:00Z', '2026-12-13T09:35:00Z', {
-        confirmedStart: false, end: 'unknown', partial: true,
-      }),
-      outage('2026-12-13', '2026-12-13T10:00:00Z', '2026-12-13T10:10:00Z', { end: 'ongoing' }),
-    ], 'uk')
+  it('marks the real hours on a day when the clock changes', () => {
+    const markup = render('2026-10-25', 'en', [{ date: '2026-10-25', observedUntil: '2026-10-25T22:00:00Z', spans: [
+      span('off', '2026-10-25T09:00:00Z', '2026-10-25T10:00:00Z', true),
+    ] }])
+
+    expect(markup.match(/<i [^>]*left:[\d.]+%"><\/i>/g)).toHaveLength(26)
+    expect(markup).toContain('<span style="left:28.000%">6</span>')
+    expect(markup).toContain('<span style="left:100.000%">24</span>')
+  })
+
+  it('names unknown boundaries and explains gaps', () => {
+    const markup = render('2026-12-13', 'uk', [{ date: '2026-12-13', observedUntil: '2026-12-13T10:00:00Z', spans: [
+      span('off', '2026-12-13T09:30:00Z', '2026-12-13T09:35:00Z'),
+      span('unavailable', '2026-12-13T09:35:00Z', '2026-12-13T10:00:00Z'),
+    ] }])
 
     expect(markup).toContain('>11:30</time>')
     expect(markup).toContain('>11:35</time>')
     expect(markup).toContain('Початок невідомий · Кінець невідомий')
-    expect(markup).toContain('Триває')
-    expect(markup).toContain('>5\u00a0хв<')
+    expect(markup).toContain('>5 хв<')
     expect(markup).toContain('Прогалини не додаємо до тривалості.')
-    expect(markup).not.toMatch(/[≤≥]/)
   })
 
   it('renders a localized empty state without a list', () => {
-    const markup = render([], 'uk')
+    const markup = render('2026-11', 'uk')
     expect(markup).toContain('За цей період відключень не зафіксовано.')
     expect(markup).not.toContain('<ul')
   })

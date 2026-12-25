@@ -233,6 +233,26 @@ export class SupabaseClient implements
     return data.signedUrl
   }
 
+  async getDamPrices(month: string) {
+    const start = `${month}-01`
+    const end = new Date(`${start}T00:00:00Z`)
+    end.setUTCMonth(end.getUTCMonth() + 1, 0)
+
+    const { data, error } = await this.client
+      .from('dam_prices')
+      .select('*')
+      .gte('date', start)
+      .lte('date', end.toISOString().slice(0, 10))
+      .order('date', { ascending: true })
+
+    if (error) throw new Error('DAM price lookup failed', { cause: error })
+
+    return data.map((row: Solaroid.Supabase.Dam.Record) => ({
+      date: row.date,
+      prices: Array.from({ length: 24 }, (_, index) => row[`hour${index + 1}` as Exclude<keyof typeof row, 'date'>]),
+    }))
+  }
+
   async getLatestDamPriceUpdatedAt(): Promise<string | undefined> {
     const { data, error } = await this.client
       .from('dam_prices')

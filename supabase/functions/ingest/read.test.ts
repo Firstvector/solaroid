@@ -11,6 +11,35 @@ const token: Solaroid.Supabase.Access.Token = {
   reads: { levched: [] },
 }
 
+Deno.test('DAM read bounds the month and returns the 24 cached UAH/kWh values in hour order', async () => {
+  const originalFetch = globalThis.fetch
+  const queries: string[][] = []
+  const prices = Array.from({ length: 24 }, (_, hour) => hour / 100)
+  const row = Object.fromEntries(prices.map((price, hour) => [`hour${hour + 1}`, price]).reverse())
+  globalThis.fetch = (input) => {
+    const url = new URL(input instanceof Request ? input.url : input)
+    deepStrictEqual(url.pathname, '/rest/v1/dam_prices')
+    queries.push(url.searchParams.getAll('date'))
+    deepStrictEqual(url.searchParams.get('order'), 'date.asc')
+    return Promise.resolve(Response.json([{ date: '2028-02-29', ...row, updated_at: 'ignored' }]))
+  }
+  try {
+    const client = new SupabaseClient()
+    const request = (query: string) => new Request(`https://example.test/ingest?${query}`)
+    for (const month of ['', '2026', '2026-00', '2026-13', '2026-02-01']) {
+      await rejects(read(request(`dam=${month}`), token, client), ZodError)
+    }
+    await rejects(read(request('dam=2028-02&plant=unassigned'), token, client), ForbiddenError)
+    for (const kind of ['auth', 'ingest'] as const) {
+      const result = await read(request('dam=2028-02'), { ...token, kind }, client)
+      deepStrictEqual(result, { damPrices: [{ date: '2028-02-29', prices }] })
+    }
+    deepStrictEqual(queries, Array(2).fill(['gte.2028-02-01', 'lte.2028-02-29']))
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
 Deno.test('read includes documents for the token plant regardless of query', async () => {
   const includeDocuments: boolean[] = []
   const includeLocation: boolean[] = []

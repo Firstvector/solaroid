@@ -187,7 +187,12 @@ GET /functions/v1/ingest?compare=bondas&compare=levched
 GET /functions/v1/ingest?plant=bondas&granularity=2026-06-08
 GET /functions/v1/ingest?plant=bondas&granularity=2026-06
 GET /functions/v1/ingest?plant=bondas&granularity=2026
+GET /functions/v1/ingest?dam=2026-07
 ```
+
+**Market prices** is a dashboard view. Its button follows Refresh in the desktop toolbar and mobile bottom menu in both HA and portal. The view opens on the current Kyiv month as a day-by-hour heatmap. Select a cell to see the hourly chart and the exact price for that hour. Grey cells mean no published data, not a zero price. Refresh reloads the displayed month. Switching views preserves the selected date and the dashboard's filters.
+
+The authenticated `dam=YYYY-MM` read returns only cached `damPrices` for that month. Each published day has a `date` and 24 `prices` in UAH/kWh, ordered from 00:00 through 23:00. These wholesale prices are independent of plant tariffs, dashboard currency and payment calculations. Deploy the updated ingest function before the dashboard. No new migration is needed.
 
 Repeated `compare` parameters request one to five plant snapshots in a single GET. The Edge Function checks access to every requested plant before reading any snapshots. The `comparison` array contains successful daily and monthly snapshots with tariffs and PVGIS; individual read failures leave only those plants out. Batch reads include outage history and omit documents; single-plant `comparison=1` reads omit both, even for the token's primary plant. Location still requires the same `loc` access. Deploy the Edge Function before the updated dashboard; no migration is required.
 

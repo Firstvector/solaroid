@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CalendarClock,
   CalendarRange,
+  ChartNoAxesCombined,
   CheckCircle2,
   CircleAlert,
   Eye,
@@ -72,6 +73,7 @@ import type { DataState, GridHistoryDay, LoadedData, MonthRow, PlantComparison, 
 import { GridOutageDetails } from "./GridOutageDetails";
 import { ComparisonPlantPicker } from "./ComparisonPlantPicker";
 import { InfoPopup } from "./InfoPopup";
+import { MarketPricesView } from "./MarketPrices";
 import { PdfPreview } from "./PdfPreview";
 import { RecordsButton, RecordsModal } from "./Records";
 import { formatGridDuration, formatGridShare } from "./format-grid-duration";
@@ -90,9 +92,11 @@ import {
 } from "./LinkedCalculation";
 import { WithoutPlantConsumption } from "./WithoutPlantConsumption";
 import "./styles.css";
+import "./market-prices.css";
 
 type RangeKey = "all" | "range";
-type ViewMode = "monthly" | "daily" | "comparison";
+type OverviewMode = "monthly" | "daily";
+type ViewMode = OverviewMode | "comparison" | "market";
 type PlantComparisonMode = "daily" | "monthly";
 type DocumentsView = "list" | "pdf" | "details";
 type ReceiptDetailsTab = "reconciliation" | "data";
@@ -135,6 +139,7 @@ interface ViewPresentationState {
   readonly monthly: ViewPresentation;
   readonly daily: ViewPresentation;
   readonly comparison: ViewPresentation;
+  readonly market: ViewPresentation;
 }
 
 const PreservedView = React.memo(
@@ -328,6 +333,7 @@ const i18n = {
     comparisonReadFailed: "Could not load",
     comparisonUnavailable: "No other assigned plants yet. Ask admin to assign another plant for comparison.",
     refresh: "Refresh",
+    marketPrices: "Day-ahead market prices",
     cumulative: "Cumulative",
     production: "Production",
     productionAndExport: "Production and export",
@@ -681,6 +687,7 @@ const i18n = {
     comparisonReadFailed: "Не завантажено",
     comparisonUnavailable: "Інші станції ще не привязані. Попросіть адміна додати ще одну станцію для порівняння.",
     refresh: "Оновити",
+    marketPrices: "Ринок на добу наперед",
     cumulative: "Сумарно",
     production: "Генерація",
     productionAndExport: "Генерація та експорт",
@@ -1955,9 +1962,11 @@ function App({
 }) {
   const dataState = useDashboardData(initialData);
   const [viewMode, setViewMode] = useState<ViewMode>("monthly");
-  const [overviewViewMode, setOverviewViewMode] = useState<Exclude<ViewMode, "comparison">>("monthly");
+  const [overviewViewMode, setOverviewViewMode] = useState<OverviewMode>("monthly");
   const [mountedViewModes, setMountedViewModes] = useState<ReadonlySet<ViewMode>>(() => new Set(["monthly"]));
   const [isMobileSettingsOpen, setMobileSettingsOpen] = useState(false);
+  const [marketRefresh, setMarketRefresh] = useState(0);
+  const [isMarketLoading, setMarketLoading] = useState(false);
   const mobileSettingsButtonRef = useRef<HTMLButtonElement | null>(null);
   const [isPortalPlantSelectorOpen, setPortalPlantSelectorOpen] = useState(false);
   const portalPlantSelectorButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -1993,6 +2002,7 @@ function App({
     monthly: { lang: initialLang, currency: "UAH" },
     daily: { lang: initialLang, currency: "UAH" },
     comparison: { lang: initialLang, currency: "UAH" },
+    market: { lang: initialLang, currency: "UAH" },
   }));
   const presentationWarmupCancelRef = useRef<() => void>(() => undefined);
   const scheduleInactiveViewPresentations = React.useCallback((
@@ -2076,7 +2086,7 @@ function App({
       });
       setMountedViewModes((current) => current.has(nextViewMode) ? current : new Set([...current, nextViewMode]));
       setViewMode(nextViewMode);
-      if (nextViewMode !== "comparison") setOverviewViewMode(nextViewMode);
+      if (nextViewMode === "monthly" || nextViewMode === "daily") setOverviewViewMode(nextViewMode);
     });
   };
   const selectViewModeOrScrollTop = (nextViewMode: ViewMode) => {
@@ -2352,7 +2362,12 @@ function App({
     }
   };
 
+  const isRefreshing = viewMode === "market" ? isMarketLoading : dataState.isRefreshing || isPlantComparisonLoading;
   const handleRefresh = async () => {
+    if (viewMode === "market") {
+      setMarketRefresh(value => value + 1);
+      return;
+    }
     if (isPlantComparisonLoading && viewMode === "comparison") return;
     if (viewMode !== "comparison" || !currentComparison) {
       if (await dataState.refresh()) {
@@ -3260,7 +3275,7 @@ function App({
           setDailyFromDate={setDailyFromDate}
           setDailyToDate={setDailyToDate}
           dailyDateBounds={dailyDateBounds}
-          isRefreshing={dataState.isRefreshing || isPlantComparisonLoading}
+          isRefreshing={isRefreshing}
           refresh={handleRefresh}
           isLoading={showPlaceholders}
           onSignOut={onSignOut}
@@ -3269,7 +3284,7 @@ function App({
           onPlantSelectorOpen={openPortalPlantSelector}
         />
 
-        {viewMode !== "comparison" ? (
+        {viewMode === "monthly" || viewMode === "daily" ? (
           <DashboardToolbar
             variant="mobile"
             t={t}
@@ -3297,13 +3312,20 @@ function App({
           />
         ) : null}
 
-        {dataState.error && (
+        {viewMode !== "market" && dataState.error && (
           <div className="notice">
             <strong>{t.sourceWarning}</strong>
             <small>{dataState.error}</small>
           </div>
         )}
 
+        {mountedViewModes.has("market") ? (
+          <div className={`dashboard-view${viewMode === "market" ? "" : " is-inactive"}`} aria-hidden={viewMode !== "market"}>
+            <PreservedView dependencies={[lang, marketRefresh]}>
+              <MarketPricesView lang={lang} t={t} refresh={marketRefresh} onLoadingChange={setMarketLoading} />
+            </PreservedView>
+          </div>
+        ) : null}
         {mountedViewModes.has("daily") ? (() => {
           const { lang, currency } = viewPresentation.daily;
           const t = i18n[lang];
@@ -3860,25 +3882,28 @@ function App({
             onClose={closePortalPlantSelector}
           />
         ) : null}
-        <footer className="dash-footer">
-          <span>
-            {showPlaceholders ? (
-              <SkeletonText width="130px" />
-            ) : (
-              `${t.updated}${lang === "en" ? " on" : ""} ${footerUpdatedAt ? formatDateTimeLabel(footerUpdatedAt, lang) : "-"}`
-            )}
-          </span>
-        </footer>
+        {viewMode !== "market" ? (
+          <footer className="dash-footer">
+            <span>
+              {showPlaceholders ? (
+                <SkeletonText width="130px" />
+              ) : (
+                `${t.updated}${lang === "en" ? " on" : ""} ${footerUpdatedAt ? formatDateTimeLabel(footerUpdatedAt, lang) : "-"}`
+              )}
+            </span>
+          </footer>
+        ) : null}
         <MobileBottomNavigation
           t={t}
           viewMode={viewMode}
-          isRefreshing={dataState.isRefreshing || isPlantComparisonLoading}
+          isRefreshing={isRefreshing}
           isLoading={showPlaceholders}
           settingsButtonRef={mobileSettingsButtonRef}
           onOverview={() => selectViewModeOrScrollTop(overviewViewMode)}
           onCompare={() => selectViewModeOrScrollTop("comparison")}
           onSettings={() => setMobileSettingsOpen(true)}
           onRefresh={handleRefresh}
+          onMarketPrices={() => selectViewModeOrScrollTop("market")}
           onSignOut={onSignOut}
           showPlantSelector={canSelectPortalPlant}
           isPlantSelectorOpen={isPortalPlantSelectorOpen}
@@ -4248,7 +4273,7 @@ interface DashboardToolbarProps {
   readonly setCurrency?: (currency: Currency) => void;
   readonly viewMode: ViewMode;
   readonly setViewMode?: (viewMode: ViewMode) => void;
-  readonly viewOptions: readonly ViewMode[];
+  readonly viewOptions: readonly Exclude<ViewMode, "market">[];
   readonly range: RangeKey;
   readonly setRange?: (range: RangeKey) => void;
   readonly monthOptions?: readonly (readonly [string, string])[];
@@ -4584,6 +4609,8 @@ function DashboardToolbar({
             >
               <RefreshCw size={18} />
             </button>
+            <MarketPricesButton label={t.marketPrices} active={viewMode === "market"} size={18}
+              onSelect={isLoading ? undefined : () => setViewMode?.("market")} />
             {showPlantSelector ? (
               <button
                 type="button"
@@ -4617,6 +4644,20 @@ function DashboardToolbar({
   );
 }
 
+function MarketPricesButton({ label, active, onSelect, size }: {
+  readonly label: string;
+  readonly active: boolean;
+  readonly onSelect?: () => void;
+  readonly size: number;
+}) {
+  return (
+    <button type="button" className={active ? "selected is-active" : ""} onClick={onSelect} disabled={!onSelect}
+      aria-label={label} aria-current={active ? "page" : undefined} title={label}>
+      <ChartNoAxesCombined size={size} aria-hidden="true" />
+    </button>
+  );
+}
+
 interface MobileBottomNavigationProps {
   readonly t: Record<string, string>;
   readonly viewMode: ViewMode;
@@ -4627,6 +4668,7 @@ interface MobileBottomNavigationProps {
   readonly onCompare: () => void;
   readonly onSettings: () => void;
   readonly onRefresh: () => void;
+  readonly onMarketPrices?: () => void;
   readonly onSignOut?: () => void;
   readonly showSignOut?: boolean;
   readonly showPlantSelector?: boolean;
@@ -4644,16 +4686,17 @@ function MobileBottomNavigation({
   onCompare,
   onSettings,
   onRefresh,
+  onMarketPrices,
   onSignOut,
   showSignOut = false,
   showPlantSelector = false,
   isPlantSelectorOpen = false,
   onPlantSelectorOpen,
 }: MobileBottomNavigationProps) {
-  const isOverview = viewMode !== "comparison";
+  const isOverview = viewMode === "monthly" || viewMode === "daily";
 
   return (
-    <nav className={`mobile-bottom-nav${showPlantSelector ? " has-plant-selector" : ""}`} aria-label="Navigation">
+    <nav className="mobile-bottom-nav" aria-label="Navigation">
       {onSignOut || showSignOut ? (
         <button type="button" onClick={onSignOut} disabled={isLoading || !onSignOut} aria-label={t.signOut} title={t.signOut}>
           <LogOut size={21} />
@@ -4682,6 +4725,7 @@ function MobileBottomNavigation({
       >
         <RefreshCw size={21} />
       </button>
+      <MarketPricesButton label={t.marketPrices} active={viewMode === "market"} onSelect={isLoading ? undefined : onMarketPrices} size={21} />
       <button
         type="button"
         className={isOverview ? "is-active" : ""}

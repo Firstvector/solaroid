@@ -34,6 +34,12 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
     throw new ForbiddenError()
   }
 
+  const dam = params.get('dam')
+  if (dam !== null) {
+    const month = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/).parse(dam)
+    return { damPrices: await client.getDamPrices(month) }
+  }
+
   const documentPath = params.get('document')
 
   if (documentPath) {

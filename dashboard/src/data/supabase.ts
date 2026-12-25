@@ -82,6 +82,7 @@ interface PlantSnapshot {
 
 interface ApiResponse extends Partial<PlantSnapshot> {
   readonly ok: boolean
+  readonly damPrices?: readonly MarketPriceDay[]
   readonly message?: string
   readonly documentUrl?: string
   readonly reads?: Readonly<Record<string, readonly string[]>> | readonly string[]
@@ -118,6 +119,23 @@ const FULL_ACCESS_SCOPES = ['loc'] as const
 
 export function configureDashboardAccess(next: DashboardAccess) {
   dashboardAccess = next
+}
+
+export interface MarketPriceDay {
+  readonly date: string
+  readonly prices: readonly number[]
+}
+
+export async function loadMarketPrices(month: string, signal?: AbortSignal): Promise<readonly MarketPriceDay[]> {
+  assertConfig()
+  const url = new URL(apiUrl())
+  url.searchParams.set('dam', month)
+  const { damPrices } = await dashboardRequest(url, signal)
+  if (!Array.isArray(damPrices) || !damPrices.every((day: MarketPriceDay) =>
+    typeof day?.date === 'string' && day.date.startsWith(`${month}-`) &&
+    Array.isArray(day.prices) && day.prices.length === 24 && day.prices.every(Number.isFinite)
+  )) throw new Error('Invalid DAM price data')
+  return damPrices
 }
 
 export async function getMonthDocumentUrl(path: string): Promise<string> {
@@ -216,8 +234,9 @@ function assertConfig() {
   if (!accessToken()) throw new Error('No token was provided in the URL hash')
 }
 
-async function dashboardRequest(url: URL): Promise<ApiResponse> {
+async function dashboardRequest(url: URL, signal?: AbortSignal): Promise<ApiResponse> {
   const response = await fetch(url, {
+    signal,
     headers: {
       Authorization: `Bearer ${accessToken()}`,
     },

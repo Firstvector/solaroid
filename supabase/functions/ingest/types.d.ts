@@ -191,9 +191,54 @@ declare global {
         readonly hour24: number
       }
 
+      interface RefreshClaim {
+        readonly claimed_at: string
+        readonly dates: readonly Date.Ymd[]
+      }
+
       interface Storage {
-        getLatestDamPriceUpdatedAt(): Promise<string | undefined>
+        claimDamRefresh(today: Date.Ymd): Promise<RefreshClaim | undefined>
+        completeDamRefresh(claimedAt: string): Promise<void>
         upsertDamPrices(rows: readonly Record[]): Promise<void>
+      }
+    }
+
+    namespace Nbu {
+      interface KeyRate {
+        readonly date: Date.Ymd
+        readonly rate: number
+      }
+
+      interface PriceChange {
+        // The 1st of the measured month.
+        readonly month: Date.Ymd
+        // Percent change from the previous month.
+        readonly change: number
+      }
+
+      interface Storage {
+        getKeyRates(from: Date.Ymd): Promise<readonly KeyRate[]>
+        upsertKeyRates(records: readonly KeyRate[]): Promise<void>
+        getPriceChanges(from: Date.Ymd): Promise<readonly PriceChange[]>
+        upsertPriceChange(record: PriceChange): Promise<void>
+      }
+    }
+
+    namespace Payments {
+      interface Payment {
+        readonly id: string
+        readonly month: string
+        readonly sender: string
+        readonly creditedAt: string
+        readonly amountKop: number
+        readonly description: string
+        readonly uetr: string
+      }
+
+      interface Month {
+        readonly month: Date.Ym
+        readonly dueKop: number
+        readonly payments: readonly Payment[]
       }
     }
 

@@ -71,6 +71,7 @@ Canonical tables:
 - `plant_spendings`: every dated plant cost in USD. Supported types are `initial`, `damage_replacement`, and `improvement`.
 - `plant_pv_changes`: complete plant-owned PV timeline. One launch-date `commissioning` event establishes initial fields; later events may optionally link to matching `improvement` or `damage_replacement` spending.
 - `dam_prices`: hourly day-ahead market prices cached by market date, stored as UAH/kWh in `hour1` through `hour24`.
+- `dam_refresh`: one service-role-only row coordinating price checks across all plants.
 - `access_tokens`: raw Home Assistant tokens. A token owns full read/write access to its own `plant_id`.
 - `access_token_read_scopes`: extra read-only plant access for a raw token, with optional scopes.
 - `user_plant_access`: Supabase Auth users mapped to readable plants, with scopes for each assigned plant.
@@ -192,7 +193,7 @@ GET /functions/v1/ingest?dam=2026-07
 
 **Market prices** is a dashboard view. Its button follows Refresh in the desktop toolbar and mobile bottom menu in both HA and portal. The view opens on the current Kyiv month as a day-by-hour heatmap. Select a cell to see the hourly chart and the exact price for that hour. Grey cells mean no published data, not a zero price. Refresh reloads the displayed month. Switching views preserves the selected date and the dashboard's filters.
 
-The authenticated `dam=YYYY-MM` read returns only cached `damPrices` for that month. Each published day has a `date` and 24 `prices` in UAH/kWh, ordered from 00:00 through 23:00. These wholesale prices are independent of plant tariffs, dashboard currency and payment calculations. Deploy the updated ingest function before the dashboard. No new migration is needed.
+The authenticated `dam=YYYY-MM` read returns only cached `damPrices` for that month. Each published day has a `date` and 24 `prices` in UAH/kWh, ordered from 00:00 through 23:00. These wholesale prices are independent of plant tariffs, dashboard currency and payment calculations.
 
 Repeated `compare` parameters request one to five plant snapshots in a single GET. The Edge Function checks access to every requested plant before reading any snapshots. The `comparison` array contains successful daily and monthly snapshots with tariffs and PVGIS; individual read failures leave only those plants out. Batch reads include outage history and omit documents; single-plant `comparison=1` reads omit both, even for the token's primary plant. Location still requires the same `loc` access. Deploy the Edge Function before the updated dashboard; no migration is required.
 
@@ -286,13 +287,17 @@ Current read behavior:
 
 DAM price refresh:
 
-- Each successful telemetry ingestion checks the greatest `dam_prices.updated_at` value.
-- A missing cache or cache at least 50 minutes old triggers a DAM source fetch and complete-row upsert.
+- From 12:00 Kyiv time until midnight, successful telemetry ingestions call `claim_dam_refresh`. No separate scheduler or add-on request. Dashboard reads never contact the source.
+- A single atomic update grants one ingest a five-minute claim across all plants. If today and tomorrow are both cached, nobody fetches. No next-morning recheck.
+- Fetch each month with a missing date once. At month-end, when today's prices are already cached, only next month is requested. Each valid monthly response can also correct prior dates in that month.
+- A successful check with tomorrow still unpublished waits 50 minutes before another attempt, even for an empty response. A failed or interrupted attempt becomes eligible again after five minutes.
 - Source: `${API_URL}/dam?date=MM.YYYY`.
 - Every source request uses Basic authentication plus Cloudflare Access service-token headers. Configure `API_URL`, `DAM_API_USER`, `DAM_API_PASS`, `CF_ACCESS_CLIENT_ID`, and `CF_ACCESS_CLIENT_SECRET` as Supabase Edge Function secrets. The Cloudflare Access token is shared by protected upstream APIs.
 - Expected response: `{ "result": [{ "date": "YYYY-MM-DD", "prices": [24 numbers] }] }`.
 - Source prices are UAH/MWh. Each value is divided by `1000` before array indexes `0..23` map to UAH/kWh columns `hour1..hour24`.
-- DAM refresh failure is logged without failing telemetry ingestion; the next ingestion retries.
+- DAM refresh failures are logged without failing telemetry ingestion. The first eligible ingestion retries.
+- Apply `20261226000000_claim_dam_refresh.sql` before deploying the updated `ingest` function. No client configuration changes.
+- Optional DB check: run `supabase/manual/test_claim_dam_refresh.sql` on an isolated test database after migrations. The script rolls back its changes.
 
 Currency rate refresh:
 

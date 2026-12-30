@@ -26,6 +26,12 @@ class MethodNotAllowedError extends HttpError {
   }
 }
 
+class UnprocessableError extends HttpError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, 422, options)
+  }
+}
+
 class PayloadTooLargeError extends HttpError {
   constructor(options?: ErrorOptions) {
     super('Payload Too Large', 413, options)
@@ -38,4 +44,5 @@ export {
   ForbiddenError,
   MethodNotAllowedError,
   PayloadTooLargeError,
+  UnprocessableError,
 }

@@ -59,21 +59,25 @@ Deno.test('read includes documents for the token plant regardless of query', asy
   }
 })
 
-Deno.test('read exposes spendings but excludes documents for an assigned plant regardless of query', async () => {
+Deno.test('read exposes spendings and documents of an assigned plant to portal users', async () => {
   const includeDocuments: boolean[] = []
   const includeLocation: boolean[] = []
   const client = plantClient(includeDocuments, includeLocation)
 
   const data = await read(new Request('https://example.test/ingest?plant=levched&files=true'), token, client)
 
-  if (includeDocuments.length !== 1 || includeDocuments[0] !== false) {
-    throw new Error('assigned plant documents should be excluded')
-  }
+  deepStrictEqual(includeDocuments, [true])
   if (includeLocation.length !== 1 || includeLocation[0] !== false) {
     throw new Error('assigned plant location should be excluded without loc scope')
   }
 
   deepStrictEqual('spendings' in data && data.spendings, spendings)
+})
+
+Deno.test('a raw token gets no documents of its comparison plants', async () => {
+  const includeDocuments: boolean[] = []
+  await read(new Request('https://example.test/ingest?plant=levched&files=true'), { ...token, kind: 'ingest' }, plantClient(includeDocuments, []))
+  deepStrictEqual(includeDocuments, [false])
 })
 
 Deno.test('read includes comparison location with loc scope', async () => {
@@ -158,7 +162,7 @@ Deno.test('read forbids document URLs for comparison plants', async () => {
   try {
     await read(
       new Request('https://example.test/ingest?plant=levched&document=levched/green-tariff-receipt/2026-05'),
-      token,
+      { ...token, kind: 'ingest' },
       client,
     )
     throw new Error('comparison document should be forbidden')
@@ -169,6 +173,23 @@ Deno.test('read forbids document URLs for comparison plants', async () => {
   if (requested) {
     throw new Error('comparison document URL should not be requested')
   }
+})
+
+Deno.test('portal users open documents of assigned plants only, within the requested plant', async () => {
+  const requested: string[] = []
+  const client = {
+    getUploadFilePresignedUrl: (path: string) => {
+      requested.push(path)
+      return Promise.resolve('https://storage.example.test/document')
+    },
+  } as unknown as SupabaseClient
+  const open = (plant: string, owner = plant) =>
+    read(new Request(`https://example.test/ingest?plant=${plant}&document=${owner}/green-tariff-receipt/2026-05`), token, client)
+
+  deepStrictEqual(await open('levched'), { documentUrl: 'https://storage.example.test/document' })
+  await rejects(open('unassigned'), ForbiddenError)
+  await rejects(open('levched', 'unassigned'), ForbiddenError)
+  deepStrictEqual(requested, ['levched/green-tariff-receipt/2026-05'])
 })
 
 Deno.test('read lists assigned plant ids for portal auth', async () => {
@@ -219,8 +240,8 @@ Deno.test('full assigned-plant reads include grid history independently of docum
     const assigned = await read(request('?plant=levched'), token, client)
     deepStrictEqual('gridDays' in assigned && assigned.gridDays, gridDays)
     deepStrictEqual('spendings' in assigned, true)
-    deepStrictEqual('months' in assigned && assigned.months, [{ date: '2026-12-01' }])
-    deepStrictEqual(documentReads, ['month_docs'])
+    deepStrictEqual('months' in assigned && assigned.months, [{ date: '2026-12-01', files: [] }])
+    deepStrictEqual(documentReads, ['month_docs', 'month_docs'])
 
     for (const params of ['?plant=levched&gridHistory=0', '?granularity=2026-12-13']) {
       deepStrictEqual('gridDays' in await read(request(params), token, client), false)
@@ -240,7 +261,8 @@ Deno.test('full assigned-plant reads include grid history independently of docum
       { id: 'levched', months: [{ date: '2026-12-01' }], spendings: true, grid: gridDays },
     ])
     await rejects(read(request('?plant=unassigned&comparison=1'), token, client), ForbiddenError)
-    deepStrictEqual(documentReads, ['month_docs'])
+    // Only the query without gridHistory reads documents again. Comparisons never do.
+    deepStrictEqual(documentReads, ['month_docs', 'month_docs', 'month_docs'])
     deepStrictEqual(gridReads, ['bondas', 'levched', 'bondas', 'levched'].map((id) => ({ p_plant_id: id })))
 
     failGridRead = true

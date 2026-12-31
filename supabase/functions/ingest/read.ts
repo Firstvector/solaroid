@@ -10,6 +10,11 @@ function canReadLocation(token: Solaroid.Supabase.Access.Token, plantId: string)
   return (token.kind === 'ingest' && plantId === token.plant_id) || token.reads[plantId]?.includes('loc') === true
 }
 
+/** Portal users get documents and payments of every assigned plant. Extra plants of a raw token are for energy comparison only. */
+function isAssignedPlant(token: Solaroid.Supabase.Access.Token, plantId: string) {
+  return token.kind === 'auth' ? canReadPlant(token, plantId) : plantId === token.plant_id
+}
+
 async function read(request: Request, token: Solaroid.Supabase.Access.Token, client: SupabaseClient) {
   const params = new URL(request.url).searchParams
   const compare = params.getAll('compare')
@@ -43,7 +48,7 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
   const documentPath = params.get('document')
 
   if (documentPath) {
-    if (plantId !== token.plant_id || documentPath.split('/')[0] !== plantId) {
+    if (!isAssignedPlant(token, plantId) || documentPath.split('/')[0] !== plantId) {
       throw new ForbiddenError()
     }
 
@@ -60,7 +65,7 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
 
   const granularity = params.get('granularity')
   const comparison = params.get('comparison') === '1'
-  const includeDocuments = plantId === token.plant_id && !comparison
+  const includeDocuments = isAssignedPlant(token, plantId) && !comparison
   const includeLocation = canReadLocation(token, plantId)
 
   if (granularity) {
@@ -74,5 +79,6 @@ async function read(request: Request, token: Solaroid.Supabase.Access.Token, cli
 }
 
 export {
+  isAssignedPlant,
   read,
 }

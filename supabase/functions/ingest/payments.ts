@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { SupabaseClient } from './client.ts'
 import { ForbiddenError, UnprocessableError } from './errors.ts'
 import { Nbu } from './nbu.ts'
+import { isAssignedPlant } from './read.ts'
 import { dateUtil } from './utils/date.ts'
 
 const Month = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/)
@@ -35,9 +36,7 @@ interface Options {
 
 function requestedPlant(request: Request, token: Solaroid.Supabase.Access.Token) {
   const plantId = new URL(request.url).searchParams.get('plant') || token.plant_id
-  // Extra plants of a raw token are for energy comparison only and do not open their payments.
-  const isAvailable = token.kind === 'auth' ? Object.hasOwn(token.reads, plantId) : plantId === token.plant_id
-  if (!isAvailable) throw new ForbiddenError()
+  if (!isAssignedPlant(token, plantId)) throw new ForbiddenError()
   return plantId
 }
 

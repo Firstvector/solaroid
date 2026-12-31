@@ -83,8 +83,8 @@ Important auth model:
 
 - Supabase Auth users can read assigned plants only.
 - Supabase Auth users can never write ingestion data.
-- Dashboard users can list and open green-tariff documents only for the token's primary `plant_id`, but cannot upload or replace them.
-- Extra comparison/read access never grants document listing or signed-URL access.
+- Portal users can list and open green-tariff documents of every assigned plant. The raw plant token does so only for its own `plant_id`. Neither can upload or replace them.
+- Extra comparison/read access of a raw token never grants document listing or signed-URL access.
 - Plant spending records are returned for every plant the token can read, including in comparison responses.
 - Projection periods include spending IDs. Responses omit raw PV operations. Current PV fields are derived from the event timeline; coordinates are included only with `loc` access.
 - Raw access tokens are still used for Home Assistant ingestion.
@@ -216,7 +216,7 @@ Receipt details have two views. `Reconciliation` compares receipt values with th
 
 Receipt metadata is reconciliation-only. It never replaces telemetry, utility-meter values, monthly payment, ROI, totals, forecasts, or charts. Solaroid expected supplier payout uses the monthly export surplus, existing day/night export proportions, configured gross export prices, and configured personal-income/military tax rates. The legacy `vat` wire/storage tax key remains supported for compatibility, but the dashboard treats and labels that value as personal income tax (`ПДФО`). Parsed values are not described as verified: extraction or source-document errors remain possible.
 
-Document writes are email-managed. The dashboard and regular plant-token ingestion route cannot add or replace files. Accepted document and optional signature objects are limited to 20 MiB each and stored in the private `month-docs` bucket. To open a document, the dashboard sends an authorized `GET` request with its storage path in the `document` query parameter. The Edge Function requires the requested plant and storage path to match the token's primary `plant_id`, then returns a signed URL valid for 60 seconds.
+Document writes are email-managed. The dashboard and regular plant-token ingestion route cannot add or replace files. Accepted document and optional signature objects are limited to 20 MiB each and stored in the private `month-docs` bucket. To open a document, the dashboard sends an authorized `GET` request with its storage path in the `document` query parameter. The Edge Function requires the storage path to belong to the requested plant, and that plant to be the raw token's own or assigned to the portal user, then returns a signed URL valid for 60 seconds.
 
 ### DTEK payments and fines
 

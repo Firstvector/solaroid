@@ -26,7 +26,7 @@ describe('payment deadline', () => {
 
 describe('fines', () => {
   it('charges nothing through the deadline', () => {
-    expect(july([], '2026-08-25')).toMatchObject({ daysLate: 0, totalKop: 0, isPaid: false, outstandingKop: 1_000_000 })
+    expect(july([], '2026-08-25')).toMatchObject({ daysLate: 0, totalKop: 0, isPaid: false })
     expect(july([credit('2026-08-25', 10_000)], '2026-12-30')).toMatchObject({ daysLate: 0, totalKop: 0, isPaid: true })
   })
 
@@ -123,7 +123,7 @@ describe('fines', () => {
   })
 
   it('reports an excess without a negative balance', () => {
-    expect(july([credit('2026-08-20', 10_067)], '2026-12-30')).toMatchObject({ outstandingKop: 0, excessKop: 6_700, isPaid: true, totalKop: 0 })
+    expect(july([credit('2026-08-20', 10_067)], '2026-12-30')).toMatchObject({ isPaid: true, totalKop: 0 })
   })
 
   it('uses the Kyiv calendar date of the credit', () => {

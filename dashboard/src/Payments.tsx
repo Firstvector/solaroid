@@ -8,20 +8,18 @@ import {
 } from './domain/fines'
 
 type Lang = 'en' | 'uk'
-type Prompt = 'discard' | 'excess' | 'delete'
+type Prompt = 'discard' | 'mismatch' | 'delete'
 
 const DEFAULT_SENDER = 'ТОВ "ДНІПРОВСЬКІ ЕНЕРГЕТИЧНІ ПОСЛУГИ"'
 
 const copy = {
   en: {
-    payments: 'Payments', record: 'Record payment', edit: 'Edit payment',
-    due: 'Amount due', received: 'Received', outstanding: 'Outstanding',
-    excess: 'Unexplained difference', creditedAt: 'Credited at (Kyiv time)', amount: 'Amount credited', sender: 'From',
+    record: 'Record payment', edit: 'Edit payment',
+    creditedAt: 'Credited at (Kyiv time)', amount: 'Amount credited', sender: 'From',
     description: 'Description', uetr: 'UETR', save: 'Save', delete: 'Delete', keep: 'Keep editing', discard: 'Discard',
-    correct: 'Correct it', saveFull: 'Save full amount', cancel: 'Cancel',
+    correct: 'Correct it', saveAnyway: 'Save anyway', cancel: 'Cancel',
     discardPrompt: 'Discard the entered data?', deletePrompt: 'Delete this payment? It cannot be restored.',
-    excessPrompt: (outstanding: string, credit: string, difference: string) =>
-      `The payment is larger than the balance. Outstanding ${outstanding}, credited ${credit}, difference ${difference}. The difference will be shown separately.`,
+    mismatchPrompt: (due: string, credit: string) => `The amount differs from the act: ${due} due, ${credit} entered.`,
     futureDate: 'The credit time is in the future.', earlyDate: 'The payment cannot arrive before the month ends.',
     duplicate: (month: string) => `A payment with this UETR is already recorded for ${month}.`,
     duplicateUnknown: 'A payment with this UETR is already recorded.',
@@ -35,14 +33,12 @@ const copy = {
     note: 'These are estimates. The penalty needs a written demand and may be suspended during martial law.',
   },
   uk: {
-    payments: 'Оплати', record: 'Записати оплату', edit: 'Змінити оплату',
-    due: 'Сума до оплати', received: 'Отримано', outstanding: 'Залишок',
-    excess: 'Непояснена різниця', creditedAt: 'Зараховано (час у Києві)', amount: 'Зарахована сума', sender: 'Від кого',
+    record: 'Записати оплату', edit: 'Змінити оплату',
+    creditedAt: 'Зараховано (час у Києві)', amount: 'Зарахована сума', sender: 'Від кого',
     description: 'Призначення', uetr: 'UETR', save: 'Зберегти', delete: 'Видалити', keep: 'Продовжити', discard: 'Не зберігати',
-    correct: 'Виправити', saveFull: 'Зберегти всю суму', cancel: 'Скасувати',
+    correct: 'Виправити', saveAnyway: 'Усе одно зберегти', cancel: 'Скасувати',
     discardPrompt: 'Закрити без збереження введених даних?', deletePrompt: 'Видалити цю оплату? Відновити її не можна.',
-    excessPrompt: (outstanding: string, credit: string, difference: string) =>
-      `Оплата більша за залишок. Залишок ${outstanding}, зараховано ${credit}, різниця ${difference}. Різницю буде показано окремо.`,
+    mismatchPrompt: (due: string, credit: string) => `Сума відрізняється від акта: до оплати ${due}, введено ${credit}.`,
     futureDate: 'Час зарахування ще не настав.', earlyDate: 'Оплата не може надійти до кінця місяця.',
     duplicate: (month: string) => `Оплату з цим UETR уже записано: ${month}`,
     duplicateUnknown: 'Оплату з цим UETR уже записано.',
@@ -146,6 +142,13 @@ function formatDate(date: string, lang: Lang) {
   }).format(new Date(`${date}T00:00:00Z`))
 }
 
+/** Date and time in Kyiv. */
+function formatTime(value: string, lang: Lang) {
+  return new Intl.DateTimeFormat(lang === 'uk' ? 'uk-UA' : 'en-US', {
+    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Kyiv',
+  }).format(new Date(value))
+}
+
 function formatMonth(month: string, lang: Lang) {
   return new Intl.DateTimeFormat(lang === 'uk' ? 'uk-UA' : 'en-US', {
     month: 'long', year: 'numeric', timeZone: 'UTC',
@@ -180,48 +183,26 @@ export function RecordPaymentButton({ lang, onClick }: { readonly lang: Lang; re
 interface PaymentsSectionProps {
   readonly state: PaymentsState
   readonly payments: readonly MonthPayment[]
-  /** Missing until the month's act provides the amount due. */
-  readonly fines?: MonthFines
   readonly lang: Lang
   readonly onEditPayment: (payment: MonthPayment) => void
 }
 
-export function PaymentsSection({ state, payments, fines, lang, onEditPayment }: PaymentsSectionProps) {
+export function PaymentsSection({ state, payments, lang, onEditPayment }: PaymentsSectionProps) {
   const c = copy[lang]
-  const { access } = state
-
-  if (access.status === 'hidden') return state.hasError ? <p className="document-error">{c.loadFailed}</p> : null
-
-  const { canEdit } = access.data
-  if (!fines && !payments.length) return null
-
-  const receivedKop = payments.reduce((sum, { amountKop }) => sum + amountKop, 0)
+  const canEdit = state.access.status === 'ready' && state.access.data.canEdit
 
   return (
-    <section className="payments-section">
-      <h3>{c.payments}</h3>
+    <>
       {state.hasError ? <p className="document-error">{c.loadFailed}</p> : null}
-      <dl className="info-list">
-        {fines ? <div><dt>{c.due}</dt><dd>{formatKop(fines.dueKop, lang)}</dd></div> : null}
-        <div><dt>{c.received}</dt><dd>{formatKop(receivedKop, lang)}</dd></div>
-        {fines ? <div><dt>{c.outstanding}</dt><dd>{formatKop(fines.outstandingKop, lang)}</dd></div> : null}
-        {fines?.excessKop ? <div><dt>{c.excess}</dt><dd>{formatKop(fines.excessKop, lang)}</dd></div> : null}
-      </dl>
-      {payments.length ? (
-        <ul className="payments-list">
-          {[...payments].sort((first, second) => Date.parse(first.creditedAt) - Date.parse(second.creditedAt)).map((payment) => (
-            <li key={payment.id}>
-              <button type="button" onClick={() => onEditPayment(payment)}
-                aria-label={`${canEdit ? c.edit : c.view}: ${formatDate(kyivDate(payment.creditedAt), lang)}, ${formatKop(payment.amountKop, lang)}`}>
-                <span>{formatDate(kyivDate(payment.creditedAt), lang)}</span>
-                <strong>{formatKop(payment.amountKop, lang)}</strong>
-                {canEdit ? <Pencil size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-    </section>
+      {payments.map((payment) => (
+        <button type="button" className="payment-bar" key={payment.id} onClick={() => onEditPayment(payment)}
+          aria-label={`${canEdit ? c.edit : c.view}: ${formatTime(payment.creditedAt, lang)}, ${formatKop(payment.amountKop, lang)}`}>
+          <span>{formatTime(payment.creditedAt, lang)}</span>
+          <strong>{formatKop(payment.amountKop, lang)}</strong>
+          {canEdit ? <Pencil size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+        </button>
+      ))}
+    </>
   )
 }
 
@@ -247,7 +228,7 @@ interface PaymentEditorProps {
   /** The payment to correct. A new one when missing. */
   readonly payment?: MonthPayment
   readonly month: string
-  /** Every month with payments, for the balance and the duplicate check. */
+  /** Every month with payments, for the duplicate check. */
   readonly months: readonly PaymentMonth[]
   /** Net amount from the supplier's act. */
   readonly dueKop?: number
@@ -265,13 +246,8 @@ export function PaymentEditor({
 }: PaymentEditorProps) {
   const c = copy[lang]
   const [id] = useState(() => payment?.id ?? crypto.randomUUID())
-  const receivedElsewhere = months
-    .flatMap(({ payments }) => payments)
-    .reduce((sum, other) => other.month === month && other.id !== id ? sum + other.amountKop : sum, 0)
-  const outstandingKop = dueKop === undefined ? undefined : Math.max(0, dueKop - receivedElsewhere)
   const [creditedAt, setCreditedAt] = useState(() => payment ? isoToKyivTime(payment.creditedAt) : '')
-  // A new payment usually settles the whole balance.
-  const [amount, setAmount] = useState(() => editableAmount(payment?.amountKop ?? (outstandingKop || undefined)))
+  const [amount, setAmount] = useState(() => editableAmount(payment?.amountKop ?? dueKop))
   const [sender, setSender] = useState(payment?.sender ?? DEFAULT_SENDER)
   const [description, setDescription] = useState(payment?.description ?? '')
   const [uetr, setUetr] = useState(payment?.uetr ?? '')
@@ -293,8 +269,6 @@ export function PaymentEditor({
     setPrompt(undefined)
     onDirtyChange(true)
   }
-
-  const excessKop = outstandingKop === undefined ? 0 : Math.max(0, (amountKop ?? 0) - outstandingKop)
 
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true)
@@ -323,13 +297,13 @@ export function PaymentEditor({
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!isComplete || isBusy) return
-    // A duplicate is an error, so it is checked before offering to save an excess.
+    // A duplicate is an error, so it is checked before offering to save another amount.
     if (duplicate) {
       setError(c.duplicate(formatMonth(duplicate.month, lang)))
       return
     }
-    if (excessKop > 0 && prompt !== 'excess') {
-      setPrompt('excess')
+    if (dueKop !== undefined && amountKop !== dueKop && prompt !== 'mismatch') {
+      setPrompt('mismatch')
       return
     }
     void save()
@@ -340,7 +314,7 @@ export function PaymentEditor({
     ? c.discardPrompt
     : activePrompt === 'delete'
       ? c.deletePrompt
-      : c.excessPrompt(formatKop(outstandingKop ?? 0, lang), formatKop(amountKop ?? 0, lang), formatKop(excessKop, lang))
+      : c.mismatchPrompt(formatKop(dueKop ?? 0, lang), formatKop(amountKop ?? 0, lang))
 
   return (
     <form className="payments-form" onSubmit={submit}>
@@ -376,10 +350,10 @@ export function PaymentEditor({
             <button type="button" className="primary-button" disabled={isBusy}
               onClick={() => void run(() => change({ action: 'delete', id }))}>{c.delete}</button>
           </>
-        ) : activePrompt === 'excess' ? (
+        ) : activePrompt === 'mismatch' ? (
           <>
             <button type="button" className="ghost-button" disabled={isBusy} onClick={() => setPrompt(undefined)}>{c.correct}</button>
-            <button type="submit" className="primary-button" disabled={isBusy}>{c.saveFull}</button>
+            <button type="submit" className="primary-button" disabled={isBusy}>{c.saveAnyway}</button>
           </>
         ) : (
           <>
@@ -394,13 +368,10 @@ export function PaymentEditor({
 
 export function PaymentDetails({ payment, lang }: { readonly payment: MonthPayment; readonly lang: Lang }) {
   const c = copy[lang]
-  const creditedAt = new Intl.DateTimeFormat(lang === 'uk' ? 'uk-UA' : 'en-US', {
-    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Kyiv',
-  }).format(new Date(payment.creditedAt))
 
   return (
     <dl className="info-list payment-details">
-      <div><dt>{c.creditedAt}</dt><dd>{creditedAt}</dd></div>
+      <div><dt>{c.creditedAt}</dt><dd>{formatTime(payment.creditedAt, lang)}</dd></div>
       <div><dt>{c.amount}</dt><dd>{formatKop(payment.amountKop, lang)}</dd></div>
       <div><dt>{c.sender}</dt><dd>{payment.sender}</dd></div>
       <div><dt>{c.description}</dt><dd>{payment.description}</dd></div>

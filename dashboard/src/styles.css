@@ -215,7 +215,7 @@ button {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: 1666px;
+  max-width: 1700px;
   min-height: 100dvh;
   margin-inline: auto;
   overscroll-behavior: none;
@@ -1030,6 +1030,48 @@ h2 {
   align-items: center;
   gap: 6px;
   white-space: nowrap;
+}
+
+.table-sort-button {
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+:is(.table-wrap, .sticky-data-table-row) table .table-sort-button {
+  font-weight: inherit;
+}
+
+.table-sort-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.table-sort-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Otherwise the browser scrolls the page after a row that sorting has moved. */
+.data-table-scroll-source tbody {
+  overflow-anchor: none;
+}
+
+/* The sorted column has a light blue tint, from the top when ascending and from the bottom when descending. */
+:is(.table-wrap, .sticky-data-table-row) table thead th[aria-sort],
+.sticky-data-table-row .sticky-data-table-frozen-header[data-sort] {
+  background-image: linear-gradient(var(--sort-glow-direction), rgb(56 189 248 / 14%), transparent);
+}
+
+:is([aria-sort="ascending"], [data-sort="ascending"]) {
+  --sort-glow-direction: to bottom;
+}
+
+:is([aria-sort="descending"], [data-sort="descending"]) {
+  --sort-glow-direction: to top;
 }
 
 .table-info-button {
@@ -3720,6 +3762,7 @@ h2 {
 
 .sticky-data-table-frozen-header {
   color: var(--muted);
+  pointer-events: auto;
 }
 
 @keyframes sticky-data-table-horizontal-sync {
@@ -4120,27 +4163,15 @@ h2 {
   vertical-align: -2px;
 }
 
-.payments-section,
 .payments-form,
 .fines-details {
   display: grid;
   gap: 14px;
 }
 
-.payments-section h3,
 .payments-note,
 .payments-prompt {
   margin: 0;
-}
-
-.payments-section > .document-action-button {
-  justify-self: start;
-}
-
-.payments-section .info-list dd {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .payments-note {
@@ -4155,15 +4186,7 @@ h2 {
   line-height: 1.45;
 }
 
-.payments-list {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.payments-list button {
+.payment-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
@@ -4179,7 +4202,7 @@ h2 {
   cursor: pointer;
 }
 
-.payments-list button:focus-visible {
+.payment-bar:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -5492,6 +5515,14 @@ tbody tr:hover {
 .skeleton-text {
   width: var(--skeleton-width, 100%);
   height: var(--skeleton-height, 1em);
+}
+
+.table-text-skeleton {
+  display: inline-block;
+  color: transparent;
+  line-height: 1;
+  vertical-align: middle;
+  user-select: none;
 }
 
 .skeleton-icon {

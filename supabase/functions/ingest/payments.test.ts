@@ -106,6 +106,25 @@ Deno.test('leaves every other request to the regular handler', async () => {
   await rejects(handler(post({ action: 'delete', id: payment.id }), portalUser, client), ForbiddenError)
 })
 
+Deno.test('adds payments to the dashboard data without failing or delaying it', async () => {
+  const empty = { keyRates: [], keyRatesUntil: '', inflation: {}, months: [] }
+  const include = (client: SupabaseClient, token = plantToken, query = 'include=payments', graceMs = 1_000) =>
+    withPayments(() => Promise.resolve({ regular: true }), { now, fetcher, graceMs })(get(query), token, client)
+
+  deepStrictEqual(await include(fakeClient().client), { regular: true, payments: { ...empty, canEdit: true } })
+  deepStrictEqual(await include(fakeClient().client, portalUser), { regular: true, payments: { ...empty, canEdit: false } })
+  deepStrictEqual(await include(fakeClient('').client), { regular: true, payments: null })
+  deepStrictEqual(await include(fakeClient().client, plantToken, 'include=payments&plant=levched'), { regular: true, payments: null })
+
+  const failed = { ...fakeClient().client, getPaymentMonths: () => Promise.reject(new Error('down')) } as unknown as SupabaseClient
+  deepStrictEqual(await include(failed), { regular: true })
+  const slow = { ...fakeClient().client, getPaymentMonths: () => new Promise(() => {}) } as unknown as SupabaseClient
+  deepStrictEqual(await include(slow, plantToken, 'include=payments', 5), { regular: true })
+
+  const broken = withPayments(() => Promise.reject(new Error('plant lookup failed')), { now, fetcher })
+  await rejects(broken(get('include=payments'), plantToken, failed), /plant lookup failed/)
+})
+
 Deno.test('keeps bank details out of errors', async () => {
   const originalFetch = globalThis.fetch
   let code = '23505'

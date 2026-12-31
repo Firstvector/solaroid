@@ -1,3 +1,5 @@
+import type { IncludedPayments } from './fines'
+
 export interface MonthRow {
   readonly month: string
   readonly date: Date
@@ -230,6 +232,8 @@ export interface DataState {
   readonly projection?: ProductionProjection | null
   readonly projectionIssue?: ProjectionIssue
   readonly sheetUpdatedAt?: Date
+  /** Missing when the backend left payments out. They are then loaded separately. */
+  readonly payments?: IncludedPayments
   readonly isLoading: boolean
   readonly updatedAt: Date
   readonly error?: string

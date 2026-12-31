@@ -22,6 +22,24 @@ export interface PaymentMonth {
   readonly payments: readonly MonthPayment[]
 }
 
+export interface PaymentsData extends FineRates {
+  readonly months: readonly PaymentMonth[]
+  /** Only the plant's Home Assistant token edits payments. The portal is read-only. */
+  readonly canEdit: boolean
+}
+
+export type PaymentsAccess =
+  /** No access, no commercial date, or a backend without payments. */
+  | { readonly status: 'hidden' }
+  | { readonly status: 'ready'; readonly data: PaymentsData }
+
+/** Payments that arrived together with the dashboard data. */
+export interface IncludedPayments {
+  readonly access: PaymentsAccess
+  /** When the request was sent, in epoch milliseconds. */
+  readonly requestedAt: number
+}
+
 /** NBU policy rate in percent, in effect from this date until the next entry. */
 export interface KeyRate {
   readonly from: string
@@ -53,9 +71,6 @@ export interface MonthFines {
   readonly dueKop: number
   readonly deadline: string
   readonly daysLate: number
-  readonly receivedKop: number
-  readonly outstandingKop: number
-  readonly excessKop: number
   readonly isPaid: boolean
   /** Kyiv date of the payment that settled the month. */
   readonly paidOn?: string
@@ -202,7 +217,6 @@ export function calculateFines({ month, payments }: PaymentMonth, dueKop: number
     dueKop,
   ))
   const receivedKop = payments.reduce((sum, { amountKop }) => sum + amountKop, 0)
-  const outstandingKop = Math.max(0, dueKop - receivedKop)
   const deadline = paymentDeadline(month)
   const periods = latePeriods(principalOn, toDayNumber(deadline) + 1, toDayNumber(today), rates)
   const inflation = inflationLoss(dueKop, credits, deadline, today, rates.inflation)
@@ -221,10 +235,7 @@ export function calculateFines({ month, payments }: PaymentMonth, dueKop: number
     dueKop,
     deadline,
     daysLate: periods.reduce((sum, { days }) => sum + days, 0),
-    receivedKop,
-    outstandingKop,
-    excessKop: Math.max(0, receivedKop - dueKop),
-    isPaid: outstandingKop === 0,
+    isPaid: receivedKop >= dueKop,
     paidOn: credits.map(({ date }) => date).sort().find((date) => principalOn(date) === 0),
     interestKop,
     penaltyKop,

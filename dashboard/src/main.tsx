@@ -32,6 +32,7 @@ import { API_URL, APP_MODE, RUNTIME_ACCESS_TOKEN, SUPABASE_ANON_KEY, SUPABASE_UR
 import { moneyFromUah, moneyFromUsd, moneyToUah, rowRoiMoney, sumRowsFromUah, sumRowsRoiMoney, type Currency } from "./domain/money";
 import { calculateCommercialEndRecovery, calculatePayback } from "./domain/payback";
 import { calculateForecast, type ForecastResult } from "./domain/forecast";
+import { sortRows } from "./domain/table-sort";
 import { calculateFines, type MonthFines, type MonthPayment } from "./domain/fines";
 import { plantSpendingTypeLabel, plantSpendingTypeTotals } from "./domain/spendings";
 import {
@@ -1969,7 +1970,7 @@ function App({
   readonly onPortalPlantSelect?: (plantId: string) => Promise<void>;
 }) {
   const dataState = useDashboardData(initialData);
-  const payments = usePayments(dataState.plantId, !dataState.isLoading && Boolean(dataState.commercialDate), dataState.updatedAt);
+  const payments = usePayments(dataState.plantId, !dataState.isLoading && Boolean(dataState.commercialDate), dataState.updatedAt, dataState.payments);
   // Based on the stored rows, so What-if edits never change which months can be paid.
   const payableMonths = useMemo(() => new Set(
     dataState.rows
@@ -3403,7 +3404,7 @@ function App({
             dataState.projectionIssue,
           ]}>
           {showPlaceholders ? (
-            <DailyPageSkeleton />
+            <DailyPageSkeleton currency={currency} />
           ) : (
             <DailyDashboard
               rows={dailyRows}
@@ -3538,6 +3539,7 @@ function App({
             gridDays,
             selectedMonthBounds,
             finesByMonth,
+            payments.isLoading,
             paidMonths,
           ]}>
           <>
@@ -3834,7 +3836,7 @@ function App({
             </div>
           </div>
           {showPlaceholders ? (
-            <DataTableSkeleton />
+            <DataTableSkeleton period="monthly" currency={currency} />
           ) : (
             <DataTable
               rows={rows}
@@ -3857,6 +3859,7 @@ function App({
               onDocumentsInfo={openDocumentsModal}
               hasDocuments={(row) => Boolean(row.receipt) || payableMonths.has(monthKey(row.date)) || recordedPayments.has(monthKey(row.date))}
               finesByMonth={finesByMonth}
+              areFinesLoading={payments.isLoading}
               paidMonths={paidMonths}
               onFinesInfo={(row) => setInfoModal({ kind: "fines", row })}
               onFinesHeaderInfo={() => setInfoModal("finesInfo")}
@@ -5195,13 +5198,13 @@ function MonthlyPageSkeletonTail() {
           </div>
           <PeriodActionsSkeleton />
         </div>
-        <DataTableSkeleton />
+        <DataTableSkeleton period="monthly" currency="UAH" />
       </section>
     </>
   );
 }
 
-function DailyPageSkeleton() {
+function DailyPageSkeleton({ currency }: { readonly currency: Currency }) {
   return (
     <>
       <div className="dashboard-charts">
@@ -5223,7 +5226,7 @@ function DailyPageSkeleton() {
           </div>
           <PeriodActionsSkeleton />
         </div>
-        <DataTableSkeleton />
+        <DataTableSkeleton period="daily" currency={currency} />
       </section>
     </>
   );
@@ -5730,43 +5733,110 @@ function ChartSkeleton({
   );
 }
 
+/** Header texts of the data table, shared with its skeleton so that the column widths match. */
+function tableColumnLabels(period: "monthly" | "daily", currency: Currency, lang: Lang): Record<TableSortColumn, string> {
+  const t = i18n[lang];
+  const kwh = energyUnit(lang);
+  const money = currencyUnit(currency);
+  return {
+    date: period === "daily" ? t.tableDay : t.month,
+    production: `${t.production} (${kwh})`,
+    export: `${t.export} (${kwh})`,
+    import: `${t.import} (${kwh})`,
+    consumed: `${t.consumed} (${kwh})`,
+    losses: `${t.losses} (${kwh})`,
+    balance: `${t.balance} (${kwh})`,
+    exportPrice: `${t.netExport} (${money}/${kwh})`,
+    importPrice: `${t.import} (${money}/${kwh})`,
+    netPayment: `${t.netPayment} (${money})`,
+    fines: `${paymentCopy(lang).fines} (${money})`,
+    roi: `${t.roi} (${money})`,
+    usdRate: "USD/UAH",
+  };
+}
+
+interface DataTableSkeletonColumn {
+  readonly column: TableSortColumn;
+  /** Typical value. It is not visible, it only gives the placeholder its size. */
+  readonly value: string;
+  /** Missing when the footer never sums the column. */
+  readonly total?: string;
+  readonly hasHeaderInfo?: boolean;
+  readonly hasValueInfo?: boolean;
+  readonly hasTotalInfo?: boolean;
+}
+
+const DATA_TABLE_SKELETON_COLUMNS: readonly DataTableSkeletonColumn[] = [
+  { column: "date", value: "00.0000" },
+  { column: "production", value: "0,000.00", total: "00,000.00" },
+  { column: "export", value: "0,000.00", total: "00,000.00", hasValueInfo: true },
+  { column: "import", value: "000.00", total: "0,000.00", hasValueInfo: true },
+  { column: "consumed", value: "0,000.00", total: "00,000.00", hasValueInfo: true, hasTotalInfo: true },
+  { column: "losses", value: "000.00", total: "0,000.00", hasValueInfo: true },
+  { column: "balance", value: "-0,000.00", total: "-00,000.00" },
+  { column: "exportPrice", value: "0.00", hasValueInfo: true },
+  { column: "importPrice", value: "0.00 / 0.00", hasHeaderInfo: true },
+  { column: "netPayment", value: "0,000.00", total: "00,000.00", hasHeaderInfo: true },
+  { column: "fines", value: "000.00", total: "0,000.00", hasHeaderInfo: true, hasValueInfo: true },
+  { column: "roi", value: "00,000.00", total: "00,000.00", hasHeaderInfo: true, hasValueInfo: true },
+  { column: "usdRate", value: "00.00", hasHeaderInfo: true },
+];
+
+/** Placeholder with the exact size of the given text. */
+function TableTextSkeleton({ text }: { readonly text: string }) {
+  return <span className="skeleton table-text-skeleton" aria-hidden="true">{text}</span>;
+}
+
 interface DataTableSkeletonProps {
+  readonly period: "monthly" | "daily";
+  readonly currency: Currency;
   readonly rowCount?: number;
 }
 
-function DataTableSkeleton({ rowCount = 12 }: DataTableSkeletonProps) {
+function DataTableSkeleton({ period, currency, rowCount = 12 }: DataTableSkeletonProps) {
+  const lang = useLanguage();
+  const labels = tableColumnLabels(period, currency, lang);
+  const columns = DATA_TABLE_SKELETON_COLUMNS.filter(({ column }) => period === "monthly" || column !== "fines");
+  const renderValue = (text: string, hasInfo = false) => hasInfo ? (
+    <span className="table-value-info">
+      <TableTextSkeleton text={text} />
+      <DisabledInfoIcon className="table-info-button" size={14} />
+    </span>
+  ) : <TableTextSkeleton text={text} />;
+
   return (
-    <div className="table-wrap" aria-busy="true">
-      <table>
+    <div className={`table-wrap data-table-scroll-source data-table-scroll-source-${period}`} aria-busy="true">
+      <table className={period === "monthly" ? "monthly-data-table" : undefined}>
         <thead>
           <tr>
-            {Array.from({ length: 12 }).map((_, index) => (
-              <th key={index}>
-                <span className={index >= 8 && index <= 11 ? "table-heading" : undefined}>
-                  <SkeletonText width={index === 0 ? "54px" : "82px"} height="12px" />
-                  {index >= 8 && index <= 11 ? <DisabledInfoIcon className="table-info-button" /> : null}
+            {columns.map(({ column, hasHeaderInfo }) => (
+              <th key={column} aria-sort={column === "date" ? "descending" : undefined}>
+                <span className="table-heading">
+                  <TableTextSkeleton text={labels[column]} />
+                  {hasHeaderInfo ? <DisabledInfoIcon className="table-info-button" size={14} /> : null}
                 </span>
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {Array.from({ length: rowCount }).map((_, rowIndex) => (
+          {Array.from({ length: rowCount }, (_, rowIndex) => (
             <tr key={rowIndex}>
-              {Array.from({ length: 12 }).map((_, cellIndex) =>
-                cellIndex === 0 ? (
-                  <th key={cellIndex}>
-                    <SkeletonText width="58px" height="14px" />
-                  </th>
-                ) : (
-                  <td key={cellIndex}>
-                    <SkeletonText width="72px" height="14px" />
-                  </td>
-                ),
-              )}
+              {columns.map(({ column, value, hasValueInfo }) => column === "date"
+                ? <th key={column}><TableTextSkeleton text={period === "daily" ? formatDayLabel(new Date(), lang) : value} /></th>
+                : <td key={column}>{renderValue(value, hasValueInfo)}</td>)}
             </tr>
           ))}
         </tbody>
+        <tfoot>
+          <tr>
+            {columns.map(({ column, total, hasTotalInfo }) => column === "date"
+              ? <th key={column}><TableTextSkeleton text={i18n[lang].total} /></th>
+              : total
+                ? <td key={column}>{renderValue(total, hasTotalInfo)}</td>
+                : <td key={column} className="muted">-</td>)}
+          </tr>
+        </tfoot>
       </table>
     </div>
   );
@@ -8735,6 +8805,8 @@ interface StickyDataTableLayout {
 function useStickyDataTableRows(
   wrapRef: React.RefObject<HTMLDivElement | null>,
   tableRef: React.RefObject<HTMLTableElement | null>,
+  /** The header has other cells when this changes. */
+  hasFines: boolean,
 ) {
   const stickyHeaderRef = useRef<HTMLDivElement | null>(null);
   const stickyFooterRef = useRef<HTMLDivElement | null>(null);
@@ -8815,6 +8887,8 @@ function useStickyDataTableRows(
     measure();
     resizeObserver.observe(wrap);
     resizeObserver.observe(table);
+    // Columns can trade width while the table keeps its own.
+    for (const cell of table.querySelectorAll("thead th")) resizeObserver.observe(cell);
     if (!usesNativeHorizontalSync) wrap.addEventListener("scroll", syncFromTable, { passive: true });
     window.addEventListener("scroll", queueMeasure, { passive: true });
     window.addEventListener("resize", queueMeasure, { passive: true });
@@ -8826,7 +8900,7 @@ function useStickyDataTableRows(
       window.removeEventListener("scroll", queueMeasure);
       window.removeEventListener("resize", queueMeasure);
     };
-  }, [tableRef, usesNativeHorizontalSync, wrapRef]);
+  }, [hasFines, tableRef, usesNativeHorizontalSync, wrapRef]);
 
   useEffect(() => {
     if (!usesNativeHorizontalSync) syncScrollLeft(wrapRef.current?.scrollLeft ?? 0);
@@ -8837,6 +8911,33 @@ function useStickyDataTableRows(
     stickyHeaderRef,
     stickyFooterRef,
   };
+}
+
+type TableSortColumn =
+  | "date" | "production" | "export" | "import" | "consumed" | "losses" | "balance"
+  | "exportPrice" | "importPrice" | "netPayment" | "fines" | "roi" | "usdRate";
+
+interface TableSort {
+  readonly column: TableSortColumn;
+  readonly isDescending: boolean;
+}
+
+interface TableHeaderSort {
+  /** Missing when another column sorts the table. */
+  readonly direction?: "ascending" | "descending";
+  readonly onSort: () => void;
+}
+
+function TableSortButton({ label, sort, tabIndex }: {
+  readonly label: string;
+  readonly sort: TableHeaderSort;
+  readonly tabIndex?: number;
+}) {
+  return (
+    <button type="button" className="table-sort-button" tabIndex={tabIndex} onClick={sort.onSort}>
+      {label}
+    </button>
+  );
 }
 
 function DataTable({
@@ -8860,6 +8961,7 @@ function DataTable({
   onDocumentsInfo,
   hasDocuments,
   finesByMonth,
+  areFinesLoading = false,
   paidMonths,
   onFinesInfo,
   onFinesHeaderInfo,
@@ -8886,17 +8988,19 @@ function DataTable({
   readonly onDocumentsInfo?: (row: MonthRow) => void;
   /** Months without documents or payments do not open the popup. */
   readonly hasDocuments?: (row: MonthRow) => boolean;
-  /** Present only for the verified plant owner. Adds the Fines column. */
+  /** Adds the Fines column. Missing when the payments are not available. */
   readonly finesByMonth?: ReadonlyMap<string, MonthFines>;
+  /** Keeps the place of the Fines column until the payments arrive. */
+  readonly areFinesLoading?: boolean;
   readonly paidMonths?: ReadonlySet<string>;
   readonly onFinesInfo?: (row: MonthRow) => void;
   readonly onFinesHeaderInfo?: () => void;
   readonly scenarioCells?: ReadonlyMap<string, ReadonlySet<TariffScenarioCell>>;
   readonly onWhatIfEdit?: (row: MonthRow) => void;
 }) {
-  const newestFirst = [...rows].sort((a, b) => b.date.getTime() - a.date.getTime());
-  const kwh = energyUnit(lang);
-  const money = currencyUnit(currency);
+  const [sort, setSort] = useState<TableSort>({ column: "date", isDescending: true });
+  const labels = tableColumnLabels(period, currency, lang);
+  const hasFines = finesByMonth !== undefined || areFinesLoading;
   const totals = rows.reduce(
     (sum, row) => ({
       production: sum.production + row.production,
@@ -8921,6 +9025,26 @@ function DataTable({
   );
   const finesMoney = (row: MonthRow) =>
     moneyFromUah((finesByMonth?.get(monthKey(row.date))?.totalKop ?? 0) / 100, currency, row.usdRate);
+  const sortValues: Record<TableSortColumn, (row: MonthRow) => number | undefined> = {
+    date: (row) => row.date.getTime(),
+    production: (row) => row.production,
+    export: exportTotal,
+    import: (row) => row.importTotal,
+    consumed: (row) => row.consumedTotal,
+    losses: lossesTotal,
+    balance: (row) => row.balance,
+    exportPrice: (row) => moneyFromUah(netExportPrice(row), currency, row.usdRate),
+    importPrice: (row) => moneyFromUah(row.importPriceDay, currency, row.usdRate),
+    netPayment: (row) => moneyFromUah(row.electricityPayment, currency, row.usdRate),
+    fines: (row) => finesByMonth?.get(monthKey(row.date))?.daysLate ? finesMoney(row) : undefined,
+    roi: (row) => rowRoiMoney(row, currency),
+    usdRate: (row) => row.usdRate,
+  };
+  const sortedRows = sortRows(rows, sortValues[sort.column], sort.isDescending);
+  const sortable = (column: TableSortColumn): TableHeaderSort => ({
+    direction: sort.column === column ? (sort.isDescending ? "descending" : "ascending") : undefined,
+    onSort: () => setSort((current) => ({ column, isDescending: current.column !== column || !current.isDescending })),
+  });
   const totalFines = rows.reduce((sum, row) => sum + finesMoney(row), 0);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
@@ -8928,24 +9052,24 @@ function DataTable({
     layout: stickyLayout,
     stickyHeaderRef,
     stickyFooterRef,
-  } = useStickyDataTableRows(wrapRef, tableRef);
+  } = useStickyDataTableRows(wrapRef, tableRef, hasFines);
   const tableClassName = period === "monthly" ? "monthly-data-table" : undefined;
   const stickyScrollOverflow = stickyLayout?.scrollOverflow ?? 0;
   const renderHeaderRow = () => (
     <tr>
-      <Th label={period === "daily" ? t.tableDay : t.month} />
-      <Th label={`${t.production} (${kwh})`} />
-      <Th label={`${t.export} (${kwh})`} />
-      <Th label={`${t.import} (${kwh})`} />
-      <Th label={`${t.consumed} (${kwh})`} />
-      <Th label={`${t.losses} (${kwh})`} />
-      <Th label={`${t.balance} (${kwh})`} />
-      <Th label={`${t.netExport} (${money}/${kwh})`} />
-      <Th label={`${t.import} (${money}/${kwh})`} infoLabel={t.import} onInfo={onImportPriceInfo} />
-      <Th label={`${t.netPayment} (${money})`} infoLabel={t.netPayment} onInfo={onNetPaymentHeaderInfo} />
-      {finesByMonth ? <Th label={`${paymentCopy(lang).fines} (${money})`} infoLabel={paymentCopy(lang).fines} onInfo={onFinesHeaderInfo} /> : null}
-      <Th label={`${t.roi} (${money})`} infoLabel={t.roi} onInfo={onRoiInfo} />
-      <Th label="USD/UAH" infoLabel="USD/UAH" onInfo={onUsdRateInfo} />
+      <Th label={labels.date} sort={sortable("date")} />
+      <Th label={labels.production} sort={sortable("production")} />
+      <Th label={labels.export} sort={sortable("export")} />
+      <Th label={labels.import} sort={sortable("import")} />
+      <Th label={labels.consumed} sort={sortable("consumed")} />
+      <Th label={labels.losses} sort={sortable("losses")} />
+      <Th label={labels.balance} sort={sortable("balance")} />
+      <Th label={labels.exportPrice} sort={sortable("exportPrice")} />
+      <Th label={labels.importPrice} sort={sortable("importPrice")} infoLabel={t.import} onInfo={onImportPriceInfo} />
+      <Th label={labels.netPayment} sort={sortable("netPayment")} infoLabel={t.netPayment} onInfo={onNetPaymentHeaderInfo} />
+      {hasFines ? <Th label={labels.fines} sort={sortable("fines")} infoLabel={paymentCopy(lang).fines} onInfo={onFinesHeaderInfo} /> : null}
+      <Th label={labels.roi} sort={sortable("roi")} infoLabel={t.roi} onInfo={onRoiInfo} />
+      <Th label={labels.usdRate} sort={sortable("usdRate")} infoLabel="USD/UAH" onInfo={onUsdRateInfo} />
     </tr>
   );
   const renderFooterRow = () => (
@@ -8966,7 +9090,7 @@ function DataTable({
       <td className={totals.electricityPayment >= 0 ? "positive" : "negative"}>
         {formatTableMoney(totals.electricityPayment, currency, lang)}
       </td>
-      {finesByMonth ? <td>{formatTableMoney(totalFines, currency, lang)}</td> : null}
+      {hasFines ? <td>{finesByMonth ? formatTableMoney(totalFines, currency, lang) : <TableTextSkeleton text="0,000.00" />}</td> : null}
       <td className="positive">{formatTableMoney(totals.roi, currency, lang)}</td>
       <td className="muted">-</td>
     </tr>
@@ -8986,7 +9110,7 @@ function DataTable({
           {renderHeaderRow()}
         </thead>
         <tbody>
-          {newestFirst.map((row) => {
+          {sortedRows.map((row) => {
             const scenarioKey = monthKey(row.date);
             const changedCells = scenarioCells.get(scenarioKey);
             const exportPriceValue = hasSplitExportPrice(row)
@@ -9054,7 +9178,7 @@ function DataTable({
                     />
                   </td>
                 ) : <td className="muted">-</td>
-              ) : null}
+              ) : areFinesLoading ? <td><TableTextSkeleton text="000.00" /></td> : null}
               <td className="positive">
                 <TableValueInfo
                   value={formatTableMoney(rowRoiMoney(row, currency), currency, lang)}
@@ -9105,9 +9229,10 @@ function DataTable({
         <div
           aria-hidden="true"
           className="sticky-data-table-frozen-cell sticky-data-table-frozen-header"
+          data-sort={sortable("date").direction}
           style={{ width: stickyLayout.columnWidths[0] ?? 0 }}
         >
-          {period === "daily" ? t.tableDay : t.month}
+          <TableSortButton label={labels.date} sort={sortable("date")} tabIndex={-1} />
         </div>
       </div>,
       document.body,
@@ -9483,8 +9608,8 @@ function DocumentsModal({
   const month = monthKey(row.date);
   const paymentMonths = payments.access.status === "ready" ? payments.access.data.months : [];
   const canEditPayments = payments.access.status === "ready" && payments.access.data.canEdit;
-  const canRecordPayment = isPayable && canEditPayments;
   const monthPayments = paymentMonths.find((record) => record.month === month)?.payments ?? [];
+  const canRecordPayment = isPayable && canEditPayments && !monthPayments.length;
   const isEditingPayment = view === "payment" && payments.access.status === "ready";
 
   const openEditor = (payment?: MonthPayment) => {
@@ -9659,7 +9784,6 @@ function DocumentsModal({
               <PaymentsSection
                 state={payments}
                 payments={monthPayments}
-                fines={fines}
                 lang={lang}
                 onEditPayment={openEditor}
               />
@@ -11331,15 +11455,17 @@ function Th({
   label,
   infoLabel,
   onInfo,
+  sort,
 }: {
   readonly label: string;
   readonly infoLabel?: string;
   readonly onInfo?: () => void;
+  readonly sort: TableHeaderSort;
 }) {
   return (
-    <th>
+    <th aria-sort={sort.direction}>
       <span className="table-heading">
-        {label}
+        <TableSortButton label={label} sort={sort} />
         {onInfo ? (
           <button type="button" className="table-info-button" aria-label={infoLabel ?? label} onClick={onInfo}>
             <Info size={14} />

@@ -1,3 +1,4 @@
+import type { PaymentsData } from '../domain/fines'
 import { API_URL } from '../config'
 import { balance, consumedPrice, consumedTotal, electricHeatingSeasonThreshold, importTotal, payment, savings } from '../domain/formulas'
 import type { EnergySnapshot, ExportTax, GreenTariffReport, GridHistoryDay, LoadedData, MonthReceipt, MonthRow, PlantComparison, PlantSpending, PlantSpendingType, ProductionProjection, ProjectionIssue, PvField, Tariff, UtilityMeterRecordDates } from '../domain/types'
@@ -88,6 +89,8 @@ interface ApiResponse extends Partial<PlantSnapshot> {
   readonly reads?: Readonly<Record<string, readonly string[]>> | readonly string[]
   readonly spendings?: readonly PlantSpendingRecord[]
   readonly comparison?: readonly PlantSnapshot[]
+  /** Null when the token has no payments to read. */
+  readonly payments?: PaymentsData | null
 }
 
 interface ProductionProjectionRecord {
@@ -158,7 +161,9 @@ export async function loadDashboardData(): Promise<LoadedData> {
   const currentPlantId = plantId()
   const url = new URL(apiUrl())
   if (currentPlantId) url.searchParams.set('plant', currentPlantId)
-  const data = await dashboardRequest(url)
+  url.searchParams.set('include', 'payments')
+  const requestedAt = Date.now()
+  const data = await dashboardRequest(url, undefined, 'no-store')
   if (!data.plant) throw new Error(currentPlantId ? `Plant "${currentPlantId}" was not returned` : 'Default plant was not returned')
 
   const readablePlantScopes = normalizeReadablePlantScopes(data.reads ?? {})
@@ -170,6 +175,10 @@ export async function loadDashboardData(): Promise<LoadedData> {
     readablePlantScopes,
     scopes: currentPlantScopes(readablePlantScopes, loaded.plantId),
     spendings: Array.isArray(data.spendings) ? data.spendings.map(toPlantSpending) : [],
+    payments: data.payments === undefined ? undefined : {
+      access: data.payments ? { status: 'ready', data: data.payments } : { status: 'hidden' },
+      requestedAt,
+    },
   }
 }
 
@@ -239,9 +248,10 @@ export function currentApiAccess() {
   return { url: apiUrl(), token: accessToken() }
 }
 
-async function dashboardRequest(url: URL, signal?: AbortSignal): Promise<ApiResponse> {
+async function dashboardRequest(url: URL, signal?: AbortSignal, cache?: RequestCache): Promise<ApiResponse> {
   const response = await fetch(url, {
     signal,
+    cache,
     headers: {
       Authorization: `Bearer ${accessToken()}`,
     },

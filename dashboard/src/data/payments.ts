@@ -1,17 +1,5 @@
-import type { FineRates, KeyRate, MonthPayment, PaymentMonth } from '../domain/fines'
+import type { MonthPayment, PaymentsAccess, PaymentsData } from '../domain/fines'
 import { currentApiAccess } from './supabase'
-
-export interface PaymentsData extends FineRates {
-  readonly keyRates: readonly KeyRate[]
-  readonly months: readonly PaymentMonth[]
-  /** Only the plant's Home Assistant token edits payments. The portal is read-only. */
-  readonly canEdit: boolean
-}
-
-export type PaymentsAccess =
-  /** No access, no commercial date, or a backend without payments. */
-  | { readonly status: 'hidden' }
-  | { readonly status: 'ready'; readonly data: PaymentsData }
 
 export type PaymentsAction =
   | { readonly action: 'save'; readonly payment: MonthPayment }

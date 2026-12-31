@@ -60,6 +60,22 @@ describe('Supabase data mapping', () => {
     }
   })
 
+  it('takes payments from the dashboard response and reports when they are missing', async () => {
+    configureDashboardAccess({ apiUrl: 'https://example.test/ingest', plantId: 'bondas', token: 'fixture', tokenKind: 'ingest' })
+    const payments = { keyRates: [], keyRatesUntil: '', inflation: {}, months: [], canEdit: true }
+    const load = async (extra: object) => {
+      vi.stubGlobal('fetch', async () => Response.json({ ok: true, plant, ...extra }))
+      return (await loadDashboardData()).payments?.access
+    }
+    try {
+      expect(await load({ payments })).toEqual({ status: 'ready', data: payments })
+      expect(await load({ payments: null })).toEqual({ status: 'hidden' })
+      expect(await load({})).toBeUndefined()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('loads grid history for the dashboard and batches comparison snapshots in one fetch', async () => {
     const gridDays = [{ date: '2026-12-13', spans: [], observedUntil: '2026-12-13T16:00:00Z' }]
     const requests = vi.fn(async (url: URL, init: RequestInit) => {
@@ -78,7 +94,7 @@ describe('Supabase data mapping', () => {
       expect(plants.map((entry) => entry.gridDays)).toEqual([gridDays, gridDays])
       expect(await loadPlantComparisons([])).toEqual([])
       expect(requests.mock.calls.map(([url]) => [...url.searchParams])).toEqual([
-        [['plant', 'bondas']],
+        [['plant', 'bondas'], ['include', 'payments']],
         [['compare', 'bondas'], ['compare', 'levched']],
       ])
     } finally {

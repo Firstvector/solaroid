@@ -24,9 +24,13 @@ const Action = z.discriminatedUnion('action', [
   z.object({ action: z.literal('delete'), id: z.string().uuid() }).strict(),
 ])
 
+// The dashboard loads payments itself when they take longer than its own data by this much.
+const INCLUDE_GRACE_MS = 1_000
+
 interface Options {
   readonly now?: Date
   readonly fetcher?: typeof fetch
+  readonly graceMs?: number
 }
 
 function requestedPlant(request: Request, token: Solaroid.Supabase.Access.Token) {
@@ -91,11 +95,44 @@ async function payments(
   return { payments: { ...rates, months: months.filter(({ month }) => month >= firstMonth), canEdit } }
 }
 
+/**
+ * Adds payments to the dashboard data. `null` means the token has no payments to read. A failed or slow read,
+ * such as an NBU refresh, leaves the field out and never fails or holds up the dashboard.
+ */
+async function withIncludedPayments(
+  handler: Solaroid.Supabase.Http.Handler,
+  request: Request,
+  token: Solaroid.Supabase.Access.Token,
+  client: SupabaseClient,
+  options: Options,
+): Promise<Solaroid.Supabase.Json> {
+  const included = payments(request, token, client, options).catch((error) => {
+    if (error instanceof ForbiddenError) return { payments: null }
+    console.warn('Payments were left out of the dashboard data', error)
+    return {}
+  })
+  const data = await handler(request, token, client)
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<Solaroid.Supabase.Json>((resolve) => {
+    timer = setTimeout(() => resolve({}), options.graceMs ?? INCLUDE_GRACE_MS)
+  })
+  const extra = await Promise.race([included, deadline])
+  clearTimeout(timer)
+
+  return { ...data, ...extra }
+}
+
 /** Sends payment requests past the regular handlers, which serve energy data. */
-function withPayments(handler: Solaroid.Supabase.Http.Handler): Solaroid.Supabase.Http.Handler {
-  return (request, token, client) => new URL(request.url).searchParams.has('payments')
-    ? payments(request, token, client)
-    : handler(request, token, client)
+function withPayments(handler: Solaroid.Supabase.Http.Handler, options: Options = {}): Solaroid.Supabase.Http.Handler {
+  return (request, token, client) => {
+    const { searchParams } = new URL(request.url)
+    if (searchParams.has('payments')) return payments(request, token, client, options)
+    if (request.method === 'GET' && searchParams.get('include') === 'payments') {
+      return withIncludedPayments(handler, request, token, client, options)
+    }
+    return handler(request, token, client)
+  }
 }
 
 export {

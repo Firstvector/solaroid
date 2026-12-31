@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { SupabaseClient } from './client.ts'
 import { ForbiddenError, UnprocessableError } from './errors.ts'
 import { Nbu } from './nbu.ts'
+import { dateUtil } from './utils/date.ts'
 
 const Month = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/)
 const AmountKop = z.number().int().positive().max(100_000_000_000)
@@ -51,6 +52,9 @@ async function change(
         throw new UnprocessableError('Month is before the commercial period')
       }
       if (Date.parse(action.payment.creditedAt) > now.getTime()) throw new UnprocessableError('Credit time is in the future')
+      if (dateUtil.format.ymd(new Date(action.payment.creditedAt)).slice(0, 7) <= action.payment.month) {
+        throw new UnprocessableError('Credit time is before the month ends')
+      }
       return client.upsertMonthPayment(plantId, action.payment)
 
     case 'delete':

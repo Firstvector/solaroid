@@ -91,6 +91,11 @@ Deno.test('saves only complete payments within the commercial period', async () 
   await rejects(send({ action: 'other' }), ZodError)
   await rejects(send({ action: 'save', payment: { ...payment, month: '2026-06' } }), UnprocessableError)
   await rejects(send({ action: 'save', payment: { ...payment, creditedAt: '2026-12-30T19:01:00+02:00' } }), UnprocessableError)
+  // Still September 30 in Kyiv, then the first minute of October.
+  await rejects(send({ action: 'save', payment: { ...payment, creditedAt: '2026-09-30T20:59:00Z' } }), UnprocessableError)
+  deepStrictEqual(calls, [])
+  deepStrictEqual(await send({ action: 'save', payment: { ...payment, creditedAt: '2026-09-30T21:00:00Z' } }), {})
+  calls.length = 0
   deepStrictEqual(calls, [])
 })
 

@@ -26,11 +26,13 @@ import {
 } from "lucide-react";
 import { configureDashboardAccess, getMonthDocumentUrl, loadDashboardData, loadPlantComparisons } from "./data/supabase";
 import { useDashboardData } from "./data/use-dashboard-data";
+import { usePayments, type PaymentsState } from "./data/use-payments";
 import { rememberedPortalPlantId, rememberPortalPlant } from "./data/portal-preferences";
 import { API_URL, APP_MODE, RUNTIME_ACCESS_TOKEN, SUPABASE_ANON_KEY, SUPABASE_URL } from "./config";
 import { moneyFromUah, moneyFromUsd, moneyToUah, rowRoiMoney, sumRowsFromUah, sumRowsRoiMoney, type Currency } from "./domain/money";
 import { calculateCommercialEndRecovery, calculatePayback } from "./domain/payback";
 import { calculateForecast, type ForecastResult } from "./domain/forecast";
+import { calculateFines, type MonthFines, type MonthPayment } from "./domain/fines";
 import { plantSpendingTypeLabel, plantSpendingTypeTotals } from "./domain/spendings";
 import {
   MIN_COMPARISON_PLANTS,
@@ -74,6 +76,7 @@ import { GridOutageDetails } from "./GridOutageDetails";
 import { ComparisonPlantPicker } from "./ComparisonPlantPicker";
 import { InfoPopup } from "./InfoPopup";
 import { MarketPricesView } from "./MarketPrices";
+import { FinesDetails, FinesInfo, PaidMark, PaymentDetails, PaymentEditor, PaymentsSection, RecordPaymentButton, paymentCopy } from "./Payments";
 import { PdfPreview } from "./PdfPreview";
 import { RecordsButton, RecordsModal } from "./Records";
 import { formatGridDuration, formatGridShare } from "./format-grid-duration";
@@ -98,7 +101,7 @@ type RangeKey = "all" | "range";
 type OverviewMode = "monthly" | "daily";
 type ViewMode = OverviewMode | "comparison" | "market";
 type PlantComparisonMode = "daily" | "monthly";
-type DocumentsView = "list" | "pdf" | "details";
+type DocumentsView = "list" | "pdf" | "details" | "payment";
 type ReceiptDetailsTab = "reconciliation" | "data";
 type TariffScenarioCell = "export" | "import" | "usdRate";
 const monthRangePresets = [1, 3, 6, 12] as const;
@@ -152,6 +155,7 @@ const PreservedView = React.memo(
 type InfoModal =
   | "productionExport"
   | "netPayment"
+  | "finesInfo"
   | "totalConsumption"
   | "usdRate"
   | "importPrice"
@@ -165,6 +169,10 @@ type InfoModal =
   | {
     readonly kind: "consumedTotals";
     readonly rows: readonly MonthRow[];
+  }
+  | {
+    readonly kind: "fines";
+    readonly row: MonthRow;
   }
   | FinanceSummaryInfoModal
   | ChartInfoModal;
@@ -1961,6 +1969,33 @@ function App({
   readonly onPortalPlantSelect?: (plantId: string) => Promise<void>;
 }) {
   const dataState = useDashboardData(initialData);
+  const payments = usePayments(dataState.plantId, !dataState.isLoading && Boolean(dataState.commercialDate), dataState.updatedAt);
+  // Based on the stored rows, so What-if edits never change which months can be paid.
+  const payableMonths = useMemo(() => new Set(
+    dataState.rows
+      .filter((row) => isPayableMonth(row, dataState.commercialDate, payments.today))
+      .map((row) => monthKey(row.date)),
+  ), [dataState.commercialDate, dataState.rows, payments.today]);
+  const recordedPayments = useMemo(() => new Map(
+    payments.access.status === "ready" ? payments.access.data.months.map((record) => [record.month, record.payments]) : [],
+  ), [payments.access]);
+  const finesByMonth = useMemo(() => {
+    if (payments.access.status !== "ready") return undefined;
+    const { data } = payments.access;
+    return new Map(dataState.rows.flatMap((row) => {
+      const month = monthKey(row.date);
+      const dueKop = actAmountKop(row);
+      return dueKop !== undefined && payableMonths.has(month)
+        ? [[month, calculateFines({ month, payments: recordedPayments.get(month) ?? [] }, dueKop, data, payments.today)] as const]
+        : [];
+    }));
+  }, [dataState.rows, payableMonths, payments.access, payments.today, recordedPayments]);
+  // Based on the stored rows, so What-if edits never add or remove a mark.
+  const paidMonths = useMemo(() => new Set(
+    dataState.rows
+      .filter((row) => row.electricityPayment > 0 && finesByMonth?.get(monthKey(row.date))?.isPaid)
+      .map((row) => monthKey(row.date)),
+  ), [dataState.rows, finesByMonth]);
   const [viewMode, setViewMode] = useState<ViewMode>("monthly");
   const [overviewViewMode, setOverviewViewMode] = useState<OverviewMode>("monthly");
   const [mountedViewModes, setMountedViewModes] = useState<ReadonlySet<ViewMode>>(() => new Set(["monthly"]));
@@ -2195,15 +2230,14 @@ function App({
   const viewOptions = ["monthly", "daily", "comparison"] as const;
 
   useEffect(() => {
-    if (!documentsModalRow && !whatIfEditorMonth) return undefined;
+    if (!whatIfEditorMonth) return undefined;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      setDocumentsModalRow(null);
       setWhatIfEditorMonth("");
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [documentsModalRow, whatIfEditorMonth]);
+  }, [whatIfEditorMonth]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -2747,6 +2781,19 @@ function App({
         body: <UtilityMeterInfo row={row} t={t} lang={lang} />,
       };
     }
+    if (typeof infoModal === "object" && infoModal?.kind === "fines") {
+      const fines = finesByMonth?.get(monthKey(infoModal.row.date));
+      return {
+        title: `${paymentCopy(lang).fines} · ${infoModal.row.month}`,
+        body: fines ? (
+          <FinesDetails
+            fines={fines}
+            lang={lang}
+            convertedTotal={currency === "UAH" ? undefined : formatUahMoney(fines.totalKop / 100, currency, lang, infoModal.row.usdRate)}
+          />
+        ) : "",
+      };
+    }
     if (typeof infoModal === "object" && infoModal?.kind === "financeSummary") {
       const financeRow = infoModal.row;
       const spendings = financeRow
@@ -2781,6 +2828,9 @@ function App({
         title: infoModal.title,
         body: infoModal.body,
       };
+    }
+    if (infoModal === "finesInfo") {
+      return { title: paymentCopy(lang).fines, body: <FinesInfo lang={lang} /> };
     }
     if (infoModal === "netPayment") {
       return {
@@ -3487,6 +3537,8 @@ function App({
             monthlyEstimateAsOf,
             gridDays,
             selectedMonthBounds,
+            finesByMonth,
+            paidMonths,
           ]}>
           <>
         <PeriodCompareModal
@@ -3803,6 +3855,11 @@ function App({
               onRoiValueInfo={(row) => setInfoModal({ kind: "roiCalc", row })}
               onUtilityMeterInfo={(row) => setInfoModal({ kind: "utilityMeter", row })}
               onDocumentsInfo={openDocumentsModal}
+              hasDocuments={(row) => Boolean(row.receipt) || payableMonths.has(monthKey(row.date)) || recordedPayments.has(monthKey(row.date))}
+              finesByMonth={finesByMonth}
+              paidMonths={paidMonths}
+              onFinesInfo={(row) => setInfoModal({ kind: "fines", row })}
+              onFinesHeaderInfo={() => setInfoModal("finesInfo")}
               scenarioCells={tariffScenarioCells}
               onWhatIfEdit={(row) => setWhatIfEditorMonth(monthKey(row.date))}
             />
@@ -3839,6 +3896,9 @@ function App({
           <DocumentsModal
             row={documentsModalRow}
             document={documentsModalRow.receipt ?? null}
+            payments={payments}
+            fines={finesByMonth?.get(monthKey(documentsModalRow.date))}
+            isPayable={payableMonths.has(monthKey(documentsModalRow.date))}
             t={t}
             lang={lang}
             currency={currency}
@@ -8798,6 +8858,11 @@ function DataTable({
   onRoiValueInfo,
   onUtilityMeterInfo,
   onDocumentsInfo,
+  hasDocuments,
+  finesByMonth,
+  paidMonths,
+  onFinesInfo,
+  onFinesHeaderInfo,
   scenarioCells = new Map<string, ReadonlySet<TariffScenarioCell>>(),
   onWhatIfEdit,
 }: {
@@ -8819,6 +8884,13 @@ function DataTable({
   readonly onRoiValueInfo: (row: MonthRow) => void;
   readonly onUtilityMeterInfo?: (row: MonthRow) => void;
   readonly onDocumentsInfo?: (row: MonthRow) => void;
+  /** Months without documents or payments do not open the popup. */
+  readonly hasDocuments?: (row: MonthRow) => boolean;
+  /** Present only for the verified plant owner. Adds the Fines column. */
+  readonly finesByMonth?: ReadonlyMap<string, MonthFines>;
+  readonly paidMonths?: ReadonlySet<string>;
+  readonly onFinesInfo?: (row: MonthRow) => void;
+  readonly onFinesHeaderInfo?: () => void;
   readonly scenarioCells?: ReadonlyMap<string, ReadonlySet<TariffScenarioCell>>;
   readonly onWhatIfEdit?: (row: MonthRow) => void;
 }) {
@@ -8847,6 +8919,9 @@ function DataTable({
       roi: 0,
     },
   );
+  const finesMoney = (row: MonthRow) =>
+    moneyFromUah((finesByMonth?.get(monthKey(row.date))?.totalKop ?? 0) / 100, currency, row.usdRate);
+  const totalFines = rows.reduce((sum, row) => sum + finesMoney(row), 0);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
   const {
@@ -8868,6 +8943,7 @@ function DataTable({
       <Th label={`${t.netExport} (${money}/${kwh})`} />
       <Th label={`${t.import} (${money}/${kwh})`} infoLabel={t.import} onInfo={onImportPriceInfo} />
       <Th label={`${t.netPayment} (${money})`} infoLabel={t.netPayment} onInfo={onNetPaymentHeaderInfo} />
+      {finesByMonth ? <Th label={`${paymentCopy(lang).fines} (${money})`} infoLabel={paymentCopy(lang).fines} onInfo={onFinesHeaderInfo} /> : null}
       <Th label={`${t.roi} (${money})`} infoLabel={t.roi} onInfo={onRoiInfo} />
       <Th label="USD/UAH" infoLabel="USD/UAH" onInfo={onUsdRateInfo} />
     </tr>
@@ -8890,6 +8966,7 @@ function DataTable({
       <td className={totals.electricityPayment >= 0 ? "positive" : "negative"}>
         {formatTableMoney(totals.electricityPayment, currency, lang)}
       </td>
+      {finesByMonth ? <td>{formatTableMoney(totalFines, currency, lang)}</td> : null}
       <td className="positive">{formatTableMoney(totals.roi, currency, lang)}</td>
       <td className="muted">-</td>
     </tr>
@@ -8920,7 +8997,7 @@ function DataTable({
             return (
             <tr key={row.month}>
               <th
-                className={period === "monthly" && onDocumentsInfo
+                className={period === "monthly" && onDocumentsInfo && hasDocuments?.(row)
                   ? `month-documents-cell${row.receipt ? " has-document" : ""}`
                   : undefined}
               >
@@ -8928,7 +9005,7 @@ function DataTable({
                   <MonthTableCell
                     row={row}
                     t={t}
-                    onDocumentsInfo={onDocumentsInfo}
+                    onDocumentsInfo={hasDocuments?.(row) ? onDocumentsInfo : undefined}
                     onUtilityMeterInfo={onUtilityMeterInfo}
                   />
                 ) : formatDayLabel(row.date, lang)}
@@ -8964,8 +9041,20 @@ function DataTable({
                 ) : importPriceValue}
               </td>
               <td className={row.electricityPayment >= 0 ? "positive" : "negative"}>
+                {paidMonths?.has(scenarioKey) ? <PaidMark lang={lang} /> : null}
                 {formatTableMoney(moneyFromUah(row.electricityPayment, currency, row.usdRate), currency, lang)}
               </td>
+              {finesByMonth ? (
+                finesByMonth.get(scenarioKey)?.daysLate && onFinesInfo ? (
+                  <td>
+                    <TableValueInfo
+                      value={formatTableMoney(finesMoney(row), currency, lang)}
+                      label={paymentCopy(lang).fines}
+                      onInfo={() => onFinesInfo(row)}
+                    />
+                  </td>
+                ) : <td className="muted">-</td>
+              ) : null}
               <td className="positive">
                 <TableValueInfo
                   value={formatTableMoney(rowRoiMoney(row, currency), currency, lang)}
@@ -9346,9 +9435,25 @@ function MonthTableCell({
   );
 }
 
+/** Net amount from the supplier's act, or nothing when the act is missing or DTEK owes nothing. */
+function actAmountKop(row: MonthRow) {
+  const amountKop = Math.round((row.receipt?.report?.payment.netUah ?? 0) * 100);
+  return amountKop > 0 ? amountKop : undefined;
+}
+
+/** DTEK pays only for an ended commercial month in which it owes money. The act decides that, or the net payment until it arrives. */
+function isPayableMonth(row: MonthRow, commercialDate: Date | undefined, today: string) {
+  const month = monthKey(row.date);
+  return commercialDate !== undefined && month >= monthKey(commercialDate) && month < today.slice(0, 7)
+    && (row.receipt?.report ? actAmountKop(row) !== undefined : row.electricityPayment > 0);
+}
+
 function DocumentsModal({
   row,
   document,
+  payments,
+  fines,
+  isPayable,
   t,
   lang,
   currency,
@@ -9356,6 +9461,10 @@ function DocumentsModal({
 }: {
   readonly row: MonthRow;
   readonly document: MonthReceipt | null;
+  readonly payments: PaymentsState;
+  readonly fines?: MonthFines;
+  /** True for an ended commercial month in which DTEK owes money. */
+  readonly isPayable: boolean;
   readonly t: Record<string, string>;
   readonly lang: Lang;
   readonly currency: Currency;
@@ -9366,8 +9475,24 @@ function DocumentsModal({
   const [isOpening, setIsOpening] = useState(false);
   const [error, setError] = useState("");
   const requestIdRef = useRef(0);
+  const [editedPayment, setEditedPayment] = useState<MonthPayment>();
+  const [isEditorDirty, setEditorDirty] = useState(false);
+  const [leaveTarget, setLeaveTarget] = useState<"list" | "close">();
   const isPreviewing = view === "pdf";
   const isViewingDetails = view === "details";
+  const month = monthKey(row.date);
+  const paymentMonths = payments.access.status === "ready" ? payments.access.data.months : [];
+  const canEditPayments = payments.access.status === "ready" && payments.access.data.canEdit;
+  const canRecordPayment = isPayable && canEditPayments;
+  const monthPayments = paymentMonths.find((record) => record.month === month)?.payments ?? [];
+  const isEditingPayment = view === "payment" && payments.access.status === "ready";
+
+  const openEditor = (payment?: MonthPayment) => {
+    setEditedPayment(payment);
+    setEditorDirty(false);
+    setLeaveTarget(undefined);
+    setView("payment");
+  };
 
   const openPreview = async () => {
     if (!document || isOpening) return;
@@ -9390,7 +9515,18 @@ function DocumentsModal({
     }
   };
 
+  const leave = (target: "list" | "close") => {
+    if (isEditingPayment && isEditorDirty && !leaveTarget) {
+      setLeaveTarget(target);
+      return;
+    }
+    if (target === "close") closeModal();
+    else closeDocumentView();
+  };
+
   const closeDocumentView = () => {
+    setEditorDirty(false);
+    setLeaveTarget(undefined);
     requestIdRef.current += 1;
     setView("list");
     setDocumentUrl("");
@@ -9403,8 +9539,20 @@ function DocumentsModal({
     onClose();
   };
 
+  const leaveRef = useRef(leave);
+  leaveRef.current = leave;
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") leaveRef.current("close");
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, []);
+
+  const paymentTitle = paymentCopy(lang)[!canEditPayments ? "view" : editedPayment ? "edit" : "record"];
+
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={closeModal}>
+    <div className="modal-backdrop" role="presentation" onMouseDown={() => leave("close")}>
       <section
         className={`info-modal modal-card documents-modal${isPreviewing ? " is-previewing" : ""}${isViewingDetails ? " is-details" : ""}`}
         role="dialog"
@@ -9418,7 +9566,7 @@ function DocumentsModal({
               <button
                 type="button"
                 className="icon-button documents-modal-back"
-                onClick={closeDocumentView}
+                onClick={() => leave("list")}
                 aria-label={t.backToDocuments}
                 title={t.backToDocuments}
               >
@@ -9430,10 +9578,12 @@ function DocumentsModal({
                 ? `${t.greenTariffReceipt} · ${row.month}`
                 : isViewingDetails
                   ? `${t.receiptDetails} · ${row.month}`
+                  : isEditingPayment
+                    ? `${paymentTitle} · ${row.month}`
                   : `${t.documents} · ${row.month}`}
             </h2>
           </div>
-          <button type="button" className="icon-button info-modal-close-top" onClick={closeModal} aria-label={t.close}>
+          <button type="button" className="icon-button info-modal-close-top" onClick={() => leave("close")} aria-label={t.close}>
             <X size={18} />
           </button>
         </div>
@@ -9453,6 +9603,22 @@ function DocumentsModal({
             )
           ) : isViewingDetails && document?.report ? (
             <GreenTariffReportDetails row={row} report={document.report} t={t} lang={lang} currency={currency} />
+          ) : isEditingPayment && !canEditPayments ? (
+            editedPayment ? <PaymentDetails payment={editedPayment} lang={lang} /> : null
+          ) : isEditingPayment ? (
+            <PaymentEditor
+              payment={editedPayment}
+              month={month}
+              months={paymentMonths}
+              dueKop={fines?.dueKop}
+              lang={lang}
+              change={payments.change}
+              isLeaving={Boolean(leaveTarget)}
+              onDirtyChange={setEditorDirty}
+              onStay={() => setLeaveTarget(undefined)}
+              onLeave={() => (leaveTarget === "close" ? closeModal() : closeDocumentView())}
+              onDone={closeDocumentView}
+            />
           ) : (
             <>
               <div className="document-item">
@@ -9460,18 +9626,20 @@ function DocumentsModal({
                 <span className="document-item-copy">
                   <strong>{t.greenTariffReceipt}</strong>
                   <small>{document ? `${formatFileSize(document.sizeBytes)} · ${document.contentType}` : t.documentMissing}</small>
-                  {document ? (
+                  {document || canRecordPayment ? (
                     <span className="document-actions">
-                      <button
-                        type="button"
-                        className="document-action-button"
-                        onClick={() => void openPreview()}
-                        aria-label={t.openGreenTariffReceipt}
-                      >
-                        <Eye size={14} />
-                        <span>{t.viewDocument}</span>
-                      </button>
-                      {document.report ? (
+                      {document ? (
+                        <button
+                          type="button"
+                          className="document-action-button"
+                          onClick={() => void openPreview()}
+                          aria-label={t.openGreenTariffReceipt}
+                        >
+                          <Eye size={14} />
+                          <span>{t.viewDocument}</span>
+                        </button>
+                      ) : null}
+                      {document?.report ? (
                         <button
                           type="button"
                           className="document-action-button"
@@ -9481,10 +9649,20 @@ function DocumentsModal({
                           <span>{t.viewReceiptDetails}</span>
                         </button>
                       ) : null}
+                      {canRecordPayment ? (
+                        <RecordPaymentButton lang={lang} onClick={() => openEditor()} />
+                      ) : null}
                     </span>
                   ) : null}
                 </span>
               </div>
+              <PaymentsSection
+                state={payments}
+                payments={monthPayments}
+                fines={fines}
+                lang={lang}
+                onEditPayment={openEditor}
+              />
             </>
           )}
         </div>

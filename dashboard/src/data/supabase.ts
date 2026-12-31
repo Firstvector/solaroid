@@ -234,6 +234,11 @@ function assertConfig() {
   if (!accessToken()) throw new Error('No token was provided in the URL hash')
 }
 
+/** Connection details for requests outside the regular dashboard payload. */
+export function currentApiAccess() {
+  return { url: apiUrl(), token: accessToken() }
+}
+
 async function dashboardRequest(url: URL, signal?: AbortSignal): Promise<ApiResponse> {
   const response = await fetch(url, {
     signal,

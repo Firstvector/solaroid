@@ -4114,6 +4114,116 @@ h2 {
   outline-offset: 2px;
 }
 
+.paid-mark {
+  display: inline-block;
+  margin-right: 5px;
+  vertical-align: -2px;
+}
+
+.payments-section,
+.payments-form,
+.fines-details {
+  display: grid;
+  gap: 14px;
+}
+
+.payments-section h3,
+.payments-note,
+.payments-prompt {
+  margin: 0;
+}
+
+.payments-section > .document-action-button {
+  justify-self: start;
+}
+
+.payments-section .info-list dd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.payments-note {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+
+.payments-prompt {
+  color: var(--text);
+  font-size: var(--fs-base);
+  line-height: 1.45;
+}
+
+.payments-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.payments-list button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 0 12px;
+  color: var(--text);
+  text-align: left;
+  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.payments-list button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fines-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fines-links a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.payment-details dd {
+  min-width: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.payments-form .what-if-input-wrap input {
+  font: inherit;
+}
+
+.fines-details dt small {
+  display: block;
+  margin-top: 3px;
+  font-weight: 400;
+}
+
+.fines-details dd {
+  flex: 0 0 auto;
+}
+
+.fines-details .fines-total dt {
+  color: var(--text);
+  font-size: var(--fs-base);
+}
+
 .document-action-button:active {
   transform: translateY(1px);
 }

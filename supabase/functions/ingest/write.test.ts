@@ -88,7 +88,7 @@ for (const variant of ['success', 'db-error', 'invalid', 'absent'] as const) {
       getLatestCurrencyRates: () => Promise.resolve({
         date: dateUtil.format.ymd(), updated_at: new Date().toISOString(), uah_usd_rate: 42, uah_eur_rate: 49,
       }),
-      getLatestDamPriceUpdatedAt: () => Promise.resolve(new Date().toISOString()),
+      claimDamRefresh: () => Promise.resolve(undefined),
       upsertPlantRow: (table: string) => { writes.push(table) },
       upsertGridHistory: (plantId: string, value: unknown) => {
         gridWrites.push([plantId, value])

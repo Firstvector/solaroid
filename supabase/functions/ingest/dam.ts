@@ -3,7 +3,7 @@ import { dateUtil } from './utils/date.ts'
 import { API_URL, DAM_API_HEADERS } from './config.ts'
 
 const DAM_API_URL = new URL(`${API_URL.replace(/\/$/, '')}/dam`)
-const REFRESH_INTERVAL_MS = 50 * 60 * 1000
+const kyivHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Kyiv', hour: '2-digit', hourCycle: 'h23' })
 
 interface Config {
   readonly store: Solaroid.Supabase.Dam.Storage
@@ -11,8 +11,8 @@ interface Config {
   readonly fetcher?: typeof fetch
 }
 
-function monthParam(date: Date): `${Solaroid.Supabase.Date.M}.${Solaroid.Supabase.Date.Y}` {
-  return `${(date.getUTCMonth() + 1).toString().padStart(2, '0')}.${date.getUTCFullYear()}`
+function monthParam(date: Solaroid.Supabase.Date.Ymd): string {
+  return `${date.slice(5, 7)}.${date.slice(0, 4)}`
 }
 
 class Dam {
@@ -27,31 +27,18 @@ class Dam {
   }
 
   public async refreshPrices(): Promise<boolean> {
-    if (!await this.isStale()) {
-      return false
-    }
+    if (Number(kyivHour.format(this.config.now)) < 12) return false
 
-    const chunks = await Promise.all(
-      this
-        .monthsToFetch()
-        .map(this.fetchMonth.bind(this)),
-    )
+    const claim = await this.config.store.claimDamRefresh(dateUtil.format.ymd(this.config.now))
+    if (!claim) return false
 
+    const months = new Set(claim.dates.map(monthParam))
+    const chunks = await Promise.all([...months].map(month => this.fetchMonth(month)))
     await this.config.store.upsertDamPrices(chunks.flat())
+    // A valid response without tomorrow's prices also counts as a publication check.
+    await this.config.store.completeDamRefresh(claim.claimed_at)
 
     return true
-  }
-
-  protected async isStale(): Promise<boolean> {
-    const updatedAt = await this.config.store.getLatestDamPriceUpdatedAt()
-
-    if (!updatedAt) {
-      return true
-    }
-
-    const timestamp = new Date(updatedAt).getTime()
-
-    return !Number.isFinite(timestamp) || this.config.now.getTime() - timestamp >= REFRESH_INTERVAL_MS
   }
 
   protected async fetchMonth(month: string): Promise<readonly Solaroid.Supabase.Dam.Record[]> {
@@ -62,6 +49,7 @@ class Dam {
       url,
       {
         headers: DAM_API_HEADERS,
+        signal: AbortSignal.timeout(15_000),
       },
     )
 
@@ -85,18 +73,6 @@ class Dam {
           },
         ) as unknown as Solaroid.Supabase.Dam.Record,
       )
-  }
-
-  protected monthsToFetch(): readonly string[] {
-    const today = new Date(`${dateUtil.format.ymd(this.config.now)}T00:00:00.000Z`)
-    const tomorrow = new Date(today)
-
-    tomorrow.setUTCDate(today.getUTCDate() + 1)
-
-    const currentMonth = monthParam(today)
-    const nextMonth = monthParam(tomorrow)
-
-    return currentMonth === nextMonth ? [currentMonth] : [currentMonth, nextMonth]
   }
 }
 

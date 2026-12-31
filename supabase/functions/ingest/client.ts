@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, UPLOAD_MAX_SIZE, UPLOAD_TYPES } from './config.ts'
+import { UnprocessableError } from './errors.ts'
 import type { GridHistory } from './grid.ts'
 import { Pvgis } from './pvgis.ts'
 import { comparePvChanges, InvalidPvHistoryError, reconstructPvConfigurationStages } from './pv_history.ts'
@@ -10,6 +11,18 @@ interface PvgisProjectionResult {
   readonly projection: Solaroid.Supabase.Pvgis.Projection | null
   readonly fields: readonly Solaroid.Supabase.Plant.Pv.HistoricalField[]
   readonly issue?: 'invalid-history'
+}
+
+const PAGE_SIZE = 1000
+
+interface ProviderError {
+  readonly code: string
+  readonly message: string
+}
+
+/** Drops the provider's details, which repeat the row and would put bank data into the logs. */
+function privateDataError(operation: string, { code, message }: ProviderError) {
+  return new Error(operation, { cause: { code, message } })
 }
 
 function toReads(
@@ -28,7 +41,8 @@ function toReads(
 export class SupabaseClient implements
   Solaroid.Supabase.Currency.Storage,
   Solaroid.Supabase.Dam.Storage,
-  Solaroid.Supabase.Email.Storage
+  Solaroid.Supabase.Email.Storage,
+  Solaroid.Supabase.Nbu.Storage
 {
   protected readonly client
 
@@ -253,16 +267,24 @@ export class SupabaseClient implements
     }))
   }
 
-  async getLatestDamPriceUpdatedAt(): Promise<string | undefined> {
+  async claimDamRefresh(today: Solaroid.Supabase.Date.Ymd): Promise<Solaroid.Supabase.Dam.RefreshClaim | undefined> {
     const { data, error } = await this.client
-      .from('dam_prices')
-      .select('updated_at')
-      .order('updated_at', { ascending: false })
-      .limit(1)
+      .rpc('claim_dam_refresh', { p_today: today })
+      .maybeSingle<Solaroid.Supabase.Dam.RefreshClaim>()
 
-    if (error) throw new Error('DAM price freshness lookup failed', { cause: error })
+    if (error) throw new Error('DAM refresh claim failed', { cause: error })
 
-    return data[0]?.updated_at
+    return data ?? undefined
+  }
+
+  async completeDamRefresh(claimedAt: string): Promise<void> {
+    // A late worker must not mark a newer claim as successful.
+    const { error } = await this.client
+      .from('dam_refresh')
+      .update({ checked_at: claimedAt })
+      .eq('claimed_at', claimedAt)
+
+    if (error) throw new Error('DAM refresh completion failed', { cause: error })
   }
 
   async upsertDamPrices(rows: readonly Solaroid.Supabase.Dam.Record[]): Promise<void> {
@@ -293,6 +315,143 @@ export class SupabaseClient implements
       .upsert(record, { onConflict: 'date' })
 
     if (error) throw new Error('Currency rate cache upsert failed', { cause: error })
+  }
+
+  async getCommercialDate(plantId: Solaroid.Supabase.Plant.Id): Promise<Solaroid.Supabase.Date.Ymd | undefined> {
+    const { data, error } = await this.client
+      .from('plants')
+      .select('commercial_date')
+      .eq('id', plantId)
+      .maybeSingle()
+
+    if (error) throw new Error('commercial date lookup failed', { cause: error })
+
+    return data?.commercial_date ?? undefined
+  }
+
+  async getPaymentMonths(plantId: Solaroid.Supabase.Plant.Id): Promise<readonly Solaroid.Supabase.Payments.Month[]> {
+    const { data, error } = await this.client
+      .from('plant_month_dues')
+      .select('month,amount_kop,payments:plant_month_payments(id,sender,credited_at,amount_kop,description,uetr)')
+      .eq('plant_id', plantId)
+      .order('month', { ascending: true })
+
+    if (error) throw privateDataError('payments lookup failed', error)
+
+    return data.map((row) => {
+      const month = row.month.slice(0, 7) as Solaroid.Supabase.Date.Ym
+
+      return {
+        month,
+        dueKop: row.amount_kop,
+        payments: row.payments.map((payment) => ({
+          id: payment.id,
+          month,
+          sender: payment.sender,
+          creditedAt: payment.credited_at,
+          amountKop: payment.amount_kop,
+          description: payment.description,
+          uetr: payment.uetr,
+        })),
+      }
+    })
+  }
+
+  async upsertMonthDue(plantId: Solaroid.Supabase.Plant.Id, month: string, amountKop: number): Promise<void> {
+    const { error } = await this.client
+      .from('plant_month_dues')
+      .upsert({
+        plant_id: plantId,
+        month: `${month}-01`,
+        amount_kop: amountKop,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'plant_id,month' })
+
+    if (error) throw privateDataError('amount due save failed', error)
+  }
+
+  async upsertMonthPayment(
+    plantId: Solaroid.Supabase.Plant.Id,
+    payment: Solaroid.Supabase.Payments.Payment,
+  ): Promise<void> {
+    const { error } = await this.client
+      .from('plant_month_payments')
+      .upsert({
+        plant_id: plantId,
+        id: payment.id,
+        month: `${payment.month}-01`,
+        sender: payment.sender,
+        credited_at: payment.creditedAt,
+        amount_kop: payment.amountKop,
+        description: payment.description,
+        uetr: payment.uetr,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'plant_id,id' })
+
+    if (!error) return
+    // The dashboard matches this message to explain the duplicate.
+    if (error.code === '23505') throw new UnprocessableError('Duplicate UETR')
+    if (error.code === '23503') throw new UnprocessableError('Amount due is not confirmed')
+    throw privateDataError('payment save failed', error)
+  }
+
+  async deleteMonthPayment(plantId: Solaroid.Supabase.Plant.Id, id: string): Promise<void> {
+    const { error } = await this.client
+      .from('plant_month_payments')
+      .delete()
+      .eq('plant_id', plantId)
+      .eq('id', id)
+
+    if (error) throw privateDataError('payment delete failed', error)
+  }
+
+  async getKeyRates(from: Solaroid.Supabase.Date.Ymd): Promise<readonly Solaroid.Supabase.Nbu.KeyRate[]> {
+    const records: Solaroid.Supabase.Nbu.KeyRate[] = []
+
+    // The Data API caps each response, and there is one row per day.
+    while (true) {
+      const { data, error } = await this.client
+        .from('nbu_key_rates')
+        .select('date,rate')
+        .gte('date', from)
+        .order('date', { ascending: true })
+        .range(records.length, records.length + PAGE_SIZE - 1)
+
+      if (error) throw new Error('NBU rate lookup failed', { cause: error })
+
+      records.push(...data)
+      if (data.length < PAGE_SIZE) return records
+    }
+  }
+
+  async upsertKeyRates(records: readonly Solaroid.Supabase.Nbu.KeyRate[]): Promise<void> {
+    if (!records.length) return
+
+    const { error } = await this.client
+      .from('nbu_key_rates')
+      .upsert(records, { onConflict: 'date' })
+
+    if (error) throw new Error('NBU rate upsert failed', { cause: error })
+  }
+
+  async getPriceChanges(from: Solaroid.Supabase.Date.Ymd): Promise<readonly Solaroid.Supabase.Nbu.PriceChange[]> {
+    const { data, error } = await this.client
+      .from('consumer_price_changes')
+      .select('month,change')
+      .gte('month', from)
+      .order('month', { ascending: true })
+
+    if (error) throw new Error('consumer price lookup failed', { cause: error })
+
+    return data
+  }
+
+  async upsertPriceChange(record: Solaroid.Supabase.Nbu.PriceChange): Promise<void> {
+    const { error } = await this.client
+      .from('consumer_price_changes')
+      .upsert(record, { onConflict: 'month' })
+
+    if (error) throw new Error('consumer price upsert failed', { cause: error })
   }
 
   async upsertGridHistory(plantId: Solaroid.Supabase.Plant.Id, history: GridHistory): Promise<void> {

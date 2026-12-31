@@ -331,43 +331,32 @@ export class SupabaseClient implements
 
   async getPaymentMonths(plantId: Solaroid.Supabase.Plant.Id): Promise<readonly Solaroid.Supabase.Payments.Month[]> {
     const { data, error } = await this.client
-      .from('plant_month_dues')
-      .select('month,amount_kop,payments:plant_month_payments(id,sender,credited_at,amount_kop,description,uetr)')
+      .from('plant_month_payments')
+      .select('id,month,sender,credited_at,amount_kop,description,uetr')
       .eq('plant_id', plantId)
       .order('month', { ascending: true })
+      .order('credited_at', { ascending: true })
 
     if (error) throw privateDataError('payments lookup failed', error)
 
-    return data.map((row) => {
+    const months = new Map<Solaroid.Supabase.Date.Ym, Solaroid.Supabase.Payments.Payment[]>()
+
+    for (const row of data) {
       const month = row.month.slice(0, 7) as Solaroid.Supabase.Date.Ym
-
-      return {
+      const payments = months.get(month) ?? []
+      payments.push({
+        id: row.id,
         month,
-        dueKop: row.amount_kop,
-        payments: row.payments.map((payment) => ({
-          id: payment.id,
-          month,
-          sender: payment.sender,
-          creditedAt: payment.credited_at,
-          amountKop: payment.amount_kop,
-          description: payment.description,
-          uetr: payment.uetr,
-        })),
-      }
-    })
-  }
+        sender: row.sender,
+        creditedAt: row.credited_at,
+        amountKop: row.amount_kop,
+        description: row.description,
+        uetr: row.uetr,
+      })
+      months.set(month, payments)
+    }
 
-  async upsertMonthDue(plantId: Solaroid.Supabase.Plant.Id, month: string, amountKop: number): Promise<void> {
-    const { error } = await this.client
-      .from('plant_month_dues')
-      .upsert({
-        plant_id: plantId,
-        month: `${month}-01`,
-        amount_kop: amountKop,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'plant_id,month' })
-
-    if (error) throw privateDataError('amount due save failed', error)
+    return [...months].map(([month, payments]) => ({ month, payments }))
   }
 
   async upsertMonthPayment(
@@ -391,7 +380,6 @@ export class SupabaseClient implements
     if (!error) return
     // The dashboard matches this message to explain the duplicate.
     if (error.code === '23505') throw new UnprocessableError('Duplicate UETR')
-    if (error.code === '23503') throw new UnprocessableError('Amount due is not confirmed')
     throw privateDataError('payment save failed', error)
   }
 

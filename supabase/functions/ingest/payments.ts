@@ -8,7 +8,6 @@ const AmountKop = z.number().int().positive().max(100_000_000_000)
 const Text = (max: number) => z.string().trim().min(1).max(max)
 
 const Action = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('confirm'), month: Month, amountKop: AmountKop }).strict(),
   z.object({
     action: z.literal('save'),
     payment: z.object({
@@ -37,10 +36,6 @@ function requestedPlant(request: Request, token: Solaroid.Supabase.Access.Token)
   return plantId
 }
 
-function assertCommercialMonth(month: string, commercialDate: string) {
-  if (month < commercialDate.slice(0, 7)) throw new UnprocessableError('Month is before the commercial period')
-}
-
 async function change(
   request: Request,
   client: SupabaseClient,
@@ -51,12 +46,10 @@ async function change(
   const action = Action.parse(await request.json().catch(() => undefined))
 
   switch (action.action) {
-    case 'confirm':
-      assertCommercialMonth(action.month, commercialDate)
-      return client.upsertMonthDue(plantId, action.month, action.amountKop)
-
     case 'save':
-      assertCommercialMonth(action.payment.month, commercialDate)
+      if (action.payment.month < commercialDate.slice(0, 7)) {
+        throw new UnprocessableError('Month is before the commercial period')
+      }
       if (Date.parse(action.payment.creditedAt) > now.getTime()) throw new UnprocessableError('Credit time is in the future')
       return client.upsertMonthPayment(plantId, action.payment)
 
@@ -84,13 +77,14 @@ async function payments(
     return {}
   }
 
-  const firstMonth = commercialDate.slice(0, 7)
-  const months = (await client.getPaymentMonths(plantId)).filter(({ month }) => month >= firstMonth)
-  const rates = months.length
-    ? await new Nbu({ store: client, now, fetcher }).resolve(months[0].month)
-    : { keyRates: [], keyRatesUntil: '', inflation: {} }
+  const firstMonth = commercialDate.slice(0, 7) as Solaroid.Supabase.Date.Ym
+  const [months, rates] = await Promise.all([
+    client.getPaymentMonths(plantId),
+    // Unpaid months have no records here, so rates always cover the whole commercial period.
+    new Nbu({ store: client, now, fetcher }).resolve(firstMonth),
+  ])
 
-  return { payments: { ...rates, months, canEdit } }
+  return { payments: { ...rates, months: months.filter(({ month }) => month >= firstMonth), canEdit } }
 }
 
 /** Sends payment requests past the regular handlers, which serve energy data. */

@@ -237,7 +237,6 @@ declare global {
 
       interface Month {
         readonly month: Date.Ym
-        readonly dueKop: number
         readonly payments: readonly Payment[]
       }
     }

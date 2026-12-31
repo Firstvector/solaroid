@@ -26,7 +26,9 @@ function fakeClient(commercialDate: string | undefined = '2026-07-10') {
   const client = {
     getCommercialDate: () => Promise.resolve(commercialDate || undefined),
     getPaymentMonths: record('getPaymentMonths', []),
-    upsertMonthDue: record('upsertMonthDue'),
+    getKeyRates: () => Promise.resolve([]),
+    getPriceChanges: () => Promise.resolve([]),
+    upsertKeyRates: () => Promise.resolve(),
     upsertMonthPayment: record('upsertMonthPayment'),
     deleteMonthPayment: record('deleteMonthPayment'),
   } as unknown as SupabaseClient
@@ -41,13 +43,14 @@ function post(body: unknown, query = 'payments=1') {
   return new Request(`https://example.test/ingest?${query}`, { method: 'POST', body: JSON.stringify(body) })
 }
 
-const actions = [{ action: 'save', payment }, { action: 'confirm', month: '2026-09', amountKop: 1 }, { action: 'delete', id: payment.id }]
+const fetcher = (() => Promise.reject(new TypeError('offline'))) as typeof fetch
+const actions = [{ action: 'save', payment }, { action: 'delete', id: payment.id }]
 
 Deno.test('only the plant token can edit what both tokens read', async () => {
   const empty = { keyRates: [], keyRatesUntil: '', inflation: {}, months: [] }
   const { calls, client } = fakeClient()
-  deepStrictEqual(await payments(get(), plantToken, client), { payments: { ...empty, canEdit: true } })
-  deepStrictEqual(await payments(get(), portalUser, client), { payments: { ...empty, canEdit: false } })
+  deepStrictEqual(await payments(get(), plantToken, client, { now, fetcher }), { payments: { ...empty, canEdit: true } })
+  deepStrictEqual(await payments(get(), portalUser, client, { now, fetcher }), { payments: { ...empty, canEdit: false } })
 
   const readCalls = calls.length
   for (const body of actions) await rejects(payments(post(body), portalUser, client), ForbiddenError)
@@ -55,7 +58,7 @@ Deno.test('only the plant token can edit what both tokens read', async () => {
 
   for (const body of actions) deepStrictEqual(await payments(post(body), plantToken, client), {})
   deepStrictEqual(calls.slice(readCalls).map(([name, plantId]) => [name, plantId]), [
-    ['upsertMonthPayment', 'bondas'], ['upsertMonthDue', 'bondas'], ['deleteMonthPayment', 'bondas'],
+    ['upsertMonthPayment', 'bondas'], ['deleteMonthPayment', 'bondas'],
   ])
 })
 
@@ -67,7 +70,7 @@ Deno.test('payments stay closed for other plants and before the commercial date'
   ]
   for (const [name, token, query, commercialDate] of cases) {
     const { calls, client } = fakeClient(commercialDate)
-    await rejects(payments(get(query), token, client), ForbiddenError, name)
+    await rejects(payments(get(query), token, client, { now, fetcher }), ForbiddenError, name)
     for (const body of actions) await rejects(payments(post(body, query), token, client), ForbiddenError, name)
     deepStrictEqual(calls, [], name)
   }
@@ -77,9 +80,8 @@ Deno.test('saves only complete payments within the commercial period', async () 
   const { calls, client } = fakeClient()
   const send = (body: unknown) => payments(post(body), plantToken, client, { now })
 
-  deepStrictEqual(await send({ action: 'confirm', month: '2026-07', amountKop: 1_000_000 }), {})
   deepStrictEqual(await send({ action: 'save', payment }), {})
-  deepStrictEqual(calls.splice(0), [['upsertMonthDue', 'bondas', '2026-07', 1_000_000], ['upsertMonthPayment', 'bondas', payment]])
+  deepStrictEqual(calls.splice(0), [['upsertMonthPayment', 'bondas', payment]])
 
   for (const change of [
     { description: ' ' }, { uetr: undefined }, { uetr: 'x' }, { sender: '' }, { amountKop: 0 }, { amountKop: 1.5 }, { creditedAt: '2026-12-30T15:29:00' }, { month: '2026-13' }, { plant_id: 'levched' },
@@ -87,7 +89,6 @@ Deno.test('saves only complete payments within the commercial period', async () 
     await rejects(send({ action: 'save', payment: { ...payment, ...change } }), ZodError, JSON.stringify(change))
   }
   await rejects(send({ action: 'other' }), ZodError)
-  await rejects(send({ action: 'confirm', month: '2026-06', amountKop: 1 }), UnprocessableError)
   await rejects(send({ action: 'save', payment: { ...payment, month: '2026-06' } }), UnprocessableError)
   await rejects(send({ action: 'save', payment: { ...payment, creditedAt: '2026-12-30T19:01:00+02:00' } }), UnprocessableError)
   deepStrictEqual(calls, [])
@@ -97,7 +98,7 @@ Deno.test('leaves every other request to the regular handler', async () => {
   const { client } = fakeClient()
   const handler = withPayments(() => Promise.resolve({ regular: true }))
   deepStrictEqual(await handler(get('from=2026-12-01'), portalUser, client), { regular: true })
-  deepStrictEqual(Object.keys(await handler(get(), portalUser, client) as object), ['payments'])
+  await rejects(handler(post({ action: 'delete', id: payment.id }), portalUser, client), ForbiddenError)
 })
 
 Deno.test('keeps bank details out of errors', async () => {
